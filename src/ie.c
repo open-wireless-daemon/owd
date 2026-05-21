@@ -1861,6 +1861,9 @@ int ie_parse_fast_bss_transition(struct ie_tlv_iter *iter, uint32_t mic_len,
 		subelem_id = *data++;
 		subelem_len = *data++;
 
+		if (subelem_len > len - 2)
+			return -EINVAL;
+
 		switch (subelem_id) {
 		case 1:
 			if (subelem_len != 6)
