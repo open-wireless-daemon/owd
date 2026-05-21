@@ -376,13 +376,16 @@ static bool mde_equal(const uint8_t *mde1, const uint8_t *mde2)
 		return false;
 
 	/*
-	 * Check for an MD IE identical to the one we sent in message 1
+	 * mde1 is the raw 3-byte MDE payload from struct ft_info.
+	 * mde2 is a full IE pointer from parse_ies() (tag + length + payload).
 	 *
-	 * 12.8.3: "The MDE shall contain the MDID and FT Capability and
-	 * Policy fields. This element shall be the same as the MDE
-	 * advertised by the target AP in Beacon and Probe Response frames."
+	 * Compare the 3-byte payload portions.  Validate mde2[1] == 3
+	 * (mandatory MDE payload length per 802.11-2020 Section 9.4.2.47).
+	 *
+	 * 12.8.3: "This element shall be the same as the MDE advertised by
+	 * the target AP in Beacon and Probe Response frames."
 	 */
-	return memcmp(mde1, mde1, mde1[1] + 2) == 0;
+	return mde2[1] == 3 && memcmp(mde1, mde2 + 2, 3) == 0;
 }
 
 static int ft_over_ds_parse_action_response(const uint8_t *frame,
