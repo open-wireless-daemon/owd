@@ -332,6 +332,7 @@ static bool rrm_report_beacon_results(struct rrm_state *rrm,
 	bool wildcard = util_is_broadcast_address(beacon->bssid);
 	const struct l_queue_entry *entry;
 	uint8_t frame[512];
+	const uint8_t *end = frame + sizeof(frame);
 	uint8_t *ptr = frame;
 
 	*ptr++ = 0x05; /* Category: Radio Measurement */
@@ -342,7 +343,7 @@ static bool rrm_report_beacon_results(struct rrm_state *rrm,
 							entry = entry->next) {
 		struct scan_bss *bss = entry->data;
 		uint8_t report[257];
-		size_t report_len;
+		uint32_t report_len;
 
 		/* If request included a specific BSSID match only this BSS */
 		if (!wildcard && memcmp(bss->addr, beacon->bssid, 6) != 0)
@@ -363,6 +364,9 @@ static bool rrm_report_beacon_results(struct rrm_state *rrm,
 			continue;
 
 		report_len = build_report_for_bss(beacon, bss, report);
+
+		if (report_len + 5 > end - ptr)
+			break;
 
 		rrm_build_measurement_report(&beacon->info, report,
 						report_len, ptr);
