@@ -3074,6 +3074,7 @@ struct preauth_sm *eapol_preauth_start(const uint8_t *aa,
 					eapol_preauth_destroy_func_t destroy)
 {
 	struct preauth_sm *sm;
+	_auto_(l_free) char *network_id = NULL;
 
 	sm = l_new(struct preauth_sm, 1);
 
@@ -3092,6 +3093,9 @@ struct preauth_sm *eapol_preauth_start(const uint8_t *aa,
 		goto err_free_eap;
 
 	eap_set_key_material_func(sm->eap, preauth_eap_results_cb);
+
+	network_id = l_util_hexstring(hs->ssid, hs->ssid_len);
+	eap_set_peer_id(sm->eap, network_id);
 
 	sm->timeout = l_timeout_create(EAPOL_TIMEOUT_SEC, preauth_timeout,
 					sm, NULL);
