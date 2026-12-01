@@ -1,7 +1,31 @@
-Wireless daemon for Linux
-*************************
+Open Wireless Daemon (OWD)
+**************************
 
-Copyright (C) 2013-2019  Intel Corporation. All rights reserved.
+Copyright (C) 2013-2019  Intel Corporation.
+Copyright (C) 2026 OWD contributors.
+
+
+About this fork
+===============
+
+Open Wireless Daemon (OWD) is an independently maintained fork of IWD,
+created to continue security maintenance and fix interoperability bugs
+while preserving IWD's existing interfaces and configuration.
+
+As of December 2026, upstream IWD appears to be abandoned. Its latest
+commit is d003d0e593323b3de427f01284ede81ba61e9dcc (Release 3.12), dated
+March 13, 2026 [1]: more than eight months without an upstream commit.
+Known security vulnerabilities, including CVE-2026-115696 [2], remain
+unfixed upstream. The public disclosure records patches submitted in May
+2026 and confirmed by a maintainer, but still unmerged when the findings
+were published in August 2026 [3].
+
+Please use this project's GitHub issues and pull requests for bug reports
+and contributions. Project links are listed under Information below.
+
+[1] https://kernel.googlesource.com/pub/scm/network/wireless/iwd/+/d003d0e593323b3de427f01284ede81ba61e9dcc
+[2] https://access.redhat.com/security/cve/cve-2026-115696
+[3] https://www.openwall.com/lists/oss-security/2026/08/02/2
 
 
 Compilation and installation
@@ -26,13 +50,12 @@ Embedded Linux library
 ======================
 
 In order to compile the daemon and control utility the development version
-of Embedded Linux library is required to be present. The development
-repositories can be found here:
+of Embedded Linux library is required to be present. The maintained ELL
+fork can be found here:
 
-	git://git.kernel.org/pub/scm/libs/ell/ell.git
-	https://kernel.googlesource.com/pub/scm/libs/ell/ell.git
+	https://github.com/open-wireless-daemon/ell
 
-The build systems requires that the Embedded Linux library source code
+The build system requires that the Embedded Linux library source code
 is available on the same top level directory as the Wireless daemon
 source code:
 
@@ -40,7 +63,7 @@ source code:
 	|--- ell
 	|    |--- ell
 	|    `--- unit
-	`--- iwd
+	`--- owd
 	     |--- src
 	     `--- client
 
@@ -267,12 +290,14 @@ by the Wireless device.
 Information
 ===========
 
-Mailing list:
-	https://lists.linux.dev/
-	https://lore.kernel.org/iwd/
+Source:
+	https://github.com/open-wireless-daemon/owd
 
-IRC:
-	irc://irc.oftc.net/#iwd
+Bug reports:
+	https://github.com/open-wireless-daemon/owd/issues
 
-Wiki:
+Contributions:
+	https://github.com/open-wireless-daemon/owd/pulls
+
+Upstream documentation:
 	https://iwd.wiki.kernel.org/
