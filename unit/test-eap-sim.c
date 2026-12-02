@@ -354,16 +354,29 @@ static void test_aka_prf_prime(const void *data)
 	assert(memcmp(emsk, vals->emsk, EAP_SIM_EMSK_LEN) == 0);
 }
 
+static bool mac_precheck(const void *data)
+{
+	return l_checksum_is_supported(L_CHECKSUM_SHA1, true);
+}
+
+static bool aka_precheck(const void *data)
+{
+	return l_checksum_is_supported(L_CHECKSUM_SHA256, true);
+}
+
 int main(int argc, char *argv[])
 {
 	l_test_init(&argc, &argv);
 
 	l_test_add("EAP-SIM next attribute test", test_next_attribute, NULL);
 	l_test_add("EAP-SIM add attribute test", test_add_attribute, NULL);
-	l_test_add("EAP-SIM calculate MAC test", test_calc_mac, NULL);
+	l_test_add_func_precheck("EAP-SIM calculate MAC test", test_calc_mac,
+							mac_precheck, 0);
 	l_test_add("EAP-SIM PRNG test", test_prng, NULL);
-	l_test_add("EAP-AKA' Test Case 1", test_aka_prf_prime, &test_case_1);
-	l_test_add("EAP-AKA' Test Case 2", test_aka_prf_prime, &test_case_2);
+	l_test_add_data_func_precheck("EAP-AKA' Test Case 1", &test_case_1,
+					test_aka_prf_prime, aka_precheck, 0);
+	l_test_add_data_func_precheck("EAP-AKA' Test Case 2", &test_case_2,
+					test_aka_prf_prime, aka_precheck, 0);
 
 	return l_test_run();
 }
