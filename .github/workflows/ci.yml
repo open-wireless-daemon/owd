@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ell_ref:
+        description: ELL branch, tag, commit, or refs/pull/N/head
+        default: master
+        type: string
+  schedule:
+    - cron: '23 6 * * 1'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  resolve:
+    name: Resolve source revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      owd_sha: ${{ steps.revisions.outputs.owd_sha }}
+      ell_sha: ${{ steps.revisions.outputs.ell_sha }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out OWD under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: owd
+          persist-credentials: false
+      - name: Resolve ELL revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-wireless-daemon/ell
+          ref: ${{ inputs.ell_ref || (startsWith(github.ref_name, 'ci/') && github.ref_name) || 'master' }}
+          path: ell
+          persist-credentials: false
+      - name: Export source revisions
+        id: revisions
+        run: |
+          for project in ell owd; do
+            printf '%s_sha=%s\n' "$project" "$(git -C "$project" rev-parse HEAD)"
+          done >> "$GITHUB_OUTPUT"
+      - name: Generate coverage matrix
+        id: matrix
+        run: |
+          matrix=$(python3 owd/.github/scripts/ci-matrix.py)
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  lint:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.33.1/install
+          install_sha256: 2bbe0d388d1bee5ee60ed67b844f428b6031a1b7c42d7d03319ad7133867290d
+      - name: Check new commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          nix-shell .github/nix/lint.nix --run 'bash .github/scripts/lint.sh'
+          nix-shell .github/nix/lint.nix --run 'actionlint'
+          python3 -B -m unittest discover -s .github/nix -p 'test_*.py'
+
+  test:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    uses: ./.github/workflows/test.yml
+    with:
+      project: owd
+      owd_sha: ${{ needs.resolve.outputs.owd_sha }}
+      ell_sha: ${{ needs.resolve.outputs.ell_sha }}
+      arch: ${{ matrix.arch }}
+      cc: ${{ matrix.cc }}
+      libc: ${{ matrix.libc }}
+      sanitizers: ${{ matrix.sanitizers }}
+      series: ${{ matrix.series }}
+      suite: ${{ matrix.suite }}

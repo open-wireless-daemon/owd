@@ -1,0 +1,15 @@
+[general]
+# HACKING allows a title-only commit and does not set a minimum body length.
+ignore=body-is-missing,body-min-length
+regex-style-search=true
+ignore-merge-commits=false
+
+[title-max-length]
+line-length=50
+
+[body-max-line-length]
+line-length=72
+
+[ignore-body-lines]
+# Preserve quoted/indented diagnostics and attribution/provenance trailers.
+regex=^([ \t>]|[A-Za-z][A-Za-z0-9-]*: )
