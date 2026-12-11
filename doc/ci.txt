@@ -1,0 +1,116 @@
+Continuous integration
+======================
+
+Both repositories test OWD and ELL together. The resolve job records both
+commit SHAs before starting the matrix, so every job tests the same pair.
+Manual runs can select a companion branch, tag, commit, or PR ref;
+pushes to ci/* use the same branch name in the companion repository.
+Create both branches before starting validation. Other automatic runs
+use the companion's master branch.
+
+The test environments live in .github/nix. nixpkgs.json pins compilers,
+libraries, Python, QEMU, and other dependencies; kernels.json pins kernel
+releases; peers.nix pins hostapd and wpa_supplicant. dhcp.nix supplies the
+ISC DHCP tools required by the upstream integration fixtures. The Nix installer and
+GitHub Actions are also pinned.
+
+Coverage
+--------
+
+ci-matrix.py generates these profiles:
+
+  Profile                       Architecture  Suites       Kernels
+  GCC 15 / glibc                 x86_64        Both         All
+  Clang 18 / glibc               x86_64        Both         Latest
+  GCC 15 / musl                  x86_64        Both         Latest
+  Clang 18 / glibc / ASan+UBSan   x86_64        Unit         Latest
+  GCC 15 / glibc                 ARM64         Unit         Latest
+
+The kernel series are 5.10, 5.15, 6.1, 6.6, 6.12, 6.18, and 7.3. Exact
+patch releases are in kernels.json. All kernels build with GCC 14.
+Compiler, libc, and sanitizer selections apply to both OWD and ELL;
+test helpers and the NixOS base system use their pinned defaults.
+
+Unit tests run make check for both projects in a NixOS VM with
+CAP_NET_ADMIN and writable sysctls. Guests set crypto.af_alg_restrict=0
+to expose the full AF_ALG algorithm set on newer kernels. Every unit
+executable receives --all
+to include expensive tests. ELL's certificate checks also run. A preflight
+checks crypto and key capabilities, and sanitizer builds verify ASan and
+UBSan instrumentation. Failed or skipped TAP cases, incomplete results,
+and sanitizer diagnostics fail CI.
+
+Integration tests run all OWD autotests/test* suites through the upstream
+mac80211_hwsim UML runner, inside a NixOS VM. The matrix selects the UML
+kernel; the outer VM uses Nixpkgs' default kernel. The environment supplies
+Python 3.12, Nix interpreter paths, and a headless phonesim wrapper. Result
+checks reject incomplete runs, exceptions, failed or skipped tests, and
+sanitizer diagnostics, including failures the upstream runner labels PASS.
+
+Known application and runner failures remain visible in CI:
+
+  - Linux 6.16 removed UML's multicast transport, which the runner still
+    requests with eth0=mcast and eth1=mcast.
+  - GCC 15/musl exposes portability errors in ELL.
+  - The PKCS#8 tests assume a loaded module and skip a built-in parser.
+  - ELL's ECDSA TLS cases use incompatible RSA certificate fixtures.
+  - Sanitizers expose callback, memory-operation, and test-cleanup defects.
+
+These need separate source fixes.
+
+Scheduling and logs
+-------------------
+
+Concurrency groups include both source SHAs and the complete test profile.
+Different pairs run independently. Identical jobs queue within a
+repository, although GitHub can replace an older pending job in the same
+group. OWD and ELL runs are independent across repositories and require no
+cross-repository credentials.
+
+Nix's public cache supplies dependencies. A GitHub cache saves the built
+test environment before running tests, allowing reuse even when tests
+fail. Cache keys include the profile, CI definitions, and source pair.
+
+Each job uploads build and VM logs, the guest journal, per-test results,
+source SHAs, dependency pins, and a Nix closure manifest. Artifacts are
+retained for 14 days. Runs are public; GitHub may require sign-in to view
+logs or download artifacts.
+
+Lint runs on pushes and PRs with pinned gitlint and Linux checkpatch. It
+checks every commit message, including merges, and the complete branch
+diff, including changes introduced by merges. actionlint and regression tests
+for the CI result checker also run.
+
+Local use
+---------
+
+From the directory containing the owd and ell clones:
+
+  nix build --file owd/.github/nix driver \
+    --argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell" \
+    --argstr series 5.10 --out-link ci-driver
+  mkdir -p ci-logs
+  ./ci-driver/bin/nixos-test-driver -o "$PWD/ci-logs"
+
+Use a Linux host with Nix and KVM. Tests run as root inside the VM and need
+no host sudo. Builds default to the host architecture; integration tests
+require x86_64.
+
+Select other profiles with:
+
+  --argstr suite integration
+  --argstr cc clang
+  --argstr libc musl
+  --arg sanitizers true       (requires Clang/glibc)
+
+The ell and owd attributes build the projects without running VMs. Local
+builds include uncommitted changes.
+
+Maintaining CI
+--------------
+
+Keep the Nix definitions, helpers, reusable test workflow, and this document
+identical in both repositories. ci.yml differs in its primary repository,
+companion input, and schedule. Updating kernels.json updates the baseline
+matrix automatically; check required kernel capabilities when adding a
+release.
