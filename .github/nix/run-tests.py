@@ -18,7 +18,9 @@ SANITIZER = re.compile(
 def run(command, log, cwd=None):
     with log.open('w') as output:
         try:
-            result = subprocess.run(command, cwd=cwd, stdout=output,
+            # Do not let script(1) read the VM driver's control terminal.
+            result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                                    stdout=output,
                                     stderr=subprocess.STDOUT, timeout=7200)
             status = result.returncode
         except subprocess.TimeoutExpired:
