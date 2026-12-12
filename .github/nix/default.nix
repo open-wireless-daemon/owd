@@ -10,10 +10,6 @@ let
   };
   kernels = import ./kernels.nix { inherit pkgs series; };
   integration = suite == "integration";
-  vmModules = [
-    "virtio_pci" "virtio_blk" "virtio_net" "virtio_console"
-    "9p" "9pnet_virtio" "virtiofs"
-  ];
   python = if !integration then pkgs.python312 else
     pkgs.python312.withPackages (p: with p; [
     dbus-python pygobject3 prettytable termcolor pyroute2 scapy pycryptodome
@@ -72,9 +68,6 @@ let
       hardware.firmware = lib.optional integration pkgs.wireless-regdb;
       networking.useDHCP = false;
       networking.firewall.enable = false;
-      # Load the drivers used by these VMs, not generic PC/GPU drivers.
-      boot.initrd.availableKernelModules = lib.mkForce vmModules;
-      boot.initrd.kernelModules = lib.mkForce vmModules;
       virtualisation = {
         memorySize = 4096;
         cores = 2;
