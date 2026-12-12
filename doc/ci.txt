@@ -8,11 +8,11 @@ pushes to ci/* use the same branch name in the companion repository.
 Create both branches before starting validation. Other automatic runs
 use the companion's master branch.
 
-The test environments live in .github/nix. nixpkgs.json pins compilers,
-libraries, Python, QEMU, and other dependencies. kernels.json selects stock
-Nixpkgs kernels; nixpkgs-legacy.json supplies historical kernel packages.
+The test environments live in .github/nix. nixpkgs.json pins an immutable
+Nixpkgs 26.11 stable snapshot for compilers, libraries, Python, QEMU, and
+other dependencies. kernels.json selects stock kernels from that revision.
 peers.nix pins hostapd and wpa_supplicant. dhcp.nix supplies the ISC DHCP
-tools required by the upstream integration fixtures. The Nix installer
+tools required by the integration fixtures. The Nix installer
 and GitHub Actions are also pinned.
 
 Coverage
@@ -23,15 +23,19 @@ ci-matrix.py generates these profiles:
   Profile                       Architecture  Suites       Kernels
   GCC 15 / glibc                 x86_64        Both         All
   Clang 18 / glibc               x86_64        Both         Latest
-  GCC 15 / musl                  x86_64        Both         Latest
+  GCC 16 / musl                  x86_64        Both         Latest
   Clang 18 / glibc / ASan+UBSan   x86_64        Unit         Latest
   GCC 15 / glibc                 ARM64         Unit         Latest
 
-The kernel series are 5.10, 5.15, 6.1, 6.6, 6.12, 6.18, and 7.3. Exact
-patch releases are in kernels.json. CI downloads the unmodified kernels,
-modules, and configurations from cache.nixos.org. A missing cache entry
-fails the job instead of compiling a kernel. This matrix describes test
-coverage, not OWD's supported kernel versions.
+The kernel series are 6.1, 6.6, 6.12, 6.18, and 7.3. Exact patch releases
+are in kernels.json. CI downloads the unmodified kernels, modules,
+configurations, and compiler environments from cache.nixos.org. A missing
+cache entry fails the job instead of compiling a kernel or toolchain.
+This matrix describes test coverage, not OWD's supported kernel versions.
+
+The musl profile uses Nixpkgs' default GCC environment, which is cached.
+Glibc profiles retain GCC 15 and Clang 18 coverage. Integration helpers
+build with their own cached toolchains from the same Nixpkgs revision.
 
 Each job boots one NixOS VM with the selected kernel. Compiler, libc, and
 sanitizer selections apply to OWD and ELL; the kernel, test helpers, and
@@ -46,8 +50,8 @@ sanitizer builds verify ASan and UBSan instrumentation. Failed or skipped
 TAP cases, incomplete results, and sanitizer diagnostics fail CI.
 
 Integration tests run all OWD autotests/test* suites directly inside the
-VM using upstream tools/run-tests. integration.py adapts the guest harness
-to the already booted VM, retaining upstream setup, execution, cleanup,
+VM using tools/run-tests. integration.py adapts the guest harness
+to the already booted VM, retaining its setup, execution, cleanup,
 and result reporting. There is no nested VM or UML kernel. The VM loads
 mac80211_hwsim with zero initial radios and provides a connected eth0/eth1
 veth pair for the wired tests. Its network devices are managed by the tests.
@@ -55,15 +59,15 @@ veth pair for the wired tests. Its network devices are managed by the tests.
 The environment supplies Python 3.12, a controlling terminal, and a headless
 phonesim wrapper. Result checks reject incomplete runs, exceptions, failed
 or skipped tests, and sanitizer diagnostics, including failures the
-upstream runner labels PASS.
+runner labels PASS.
 
 Known application and runner failures remain visible in CI:
 
-  - GCC 15/musl exposes portability errors in ELL.
+  - Musl builds expose portability errors in ELL.
   - ELL's ECDSA TLS cases use incompatible RSA certificate fixtures.
   - Sanitizers expose callback, memory-operation, and test-cleanup defects.
 
-These need separate source fixes. The upstream UML launcher's removed
+These need separate source fixes. The UML launcher's removed
 multicast transport and the tests' built-in PKCS#8 parser detection issue
 remain outside this setup: CI uses QEMU and loads the stock parser module.
 
@@ -97,7 +101,7 @@ From the directory containing the owd and ell clones:
 
   nix build --file owd/.github/nix driver \
     --argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell" \
-    --argstr series 5.10 --out-link ci-driver
+    --argstr series 6.1 --out-link ci-driver
   mkdir -p ci-logs
   ./ci-driver/bin/nixos-test-driver -o "$PWD/ci-logs"
 
@@ -122,3 +126,7 @@ identical in both repositories. ci.yml differs in its primary repository,
 companion input, and schedule. Updating kernels.json updates the baseline
 matrix automatically; check required kernel capabilities when adding a
 release.
+
+Update nixpkgs.json deliberately within the stable release, checking cache
+availability and CI results. Move to the next stable release before the
+current one reaches end of support.
