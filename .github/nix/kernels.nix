@@ -2,14 +2,7 @@
 let
   inherit (pkgs) lib;
   pin = (builtins.fromJSON (builtins.readFile ./kernels.json)).${series};
-  kernelPkgs = if !(pin ? nixpkgs) then pkgs else import
-    (builtins.fetchTarball (builtins.fromJSON
-      (builtins.readFile (./. + "/${pin.nixpkgs}")))) {
-      inherit (pkgs.stdenv.hostPlatform) system;
-      config = {};
-      overlays = [];
-    };
-  kernel = kernelPkgs.linuxKernel.kernels.${pin.package};
+  kernel = pkgs.linuxKernel.kernels.${pin.package};
   required = [
     "KEYS" "KEY_DH_OPERATIONS" "ASYMMETRIC_KEY_TYPE"
     "ASYMMETRIC_PUBLIC_KEY_SUBTYPE" "X509_CERTIFICATE_PARSER"

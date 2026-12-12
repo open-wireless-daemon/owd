@@ -3,7 +3,7 @@ let
   inherit (pkgs) lib;
   target = if libc == "musl" then pkgs.pkgsMusl else pkgs;
   stdenv = if cc == "clang" then target.llvmPackages_18.stdenv
-    else target.gcc15Stdenv;
+    else if libc == "musl" then target.stdenv else target.gcc15Stdenv;
   clean = path: lib.cleanSourceWith {
     src = builtins.toPath path;
     filter = path: type:

@@ -104,16 +104,16 @@ jobs:
             --argstr libc "$CI_LIBC" --arg sanitizers "$CI_SANITIZERS"
             --argstr series "$CI_SERIES" --argstr suite "$CI_SUITE"
           )
-          # Fetch kernels explicitly: a cache miss must not start a build.
-          nix eval "${nix_args[@]}" kernelInputs --json \
+          # Fetch kernels and toolchains without falling back to source builds.
+          nix eval "${nix_args[@]}" cachedInputs --json \
             --option allow-import-from-derivation false \
-            | tee .ci-logs/kernel-inputs.json
+            | tee .ci-logs/cached-inputs.json
           python3 - <<'PY'
           import json
           import subprocess
-          with open('.ci-logs/kernel-inputs.json') as source:
+          with open('.ci-logs/cached-inputs.json') as source:
               paths = json.load(source)
-          assert paths, 'No kernel outputs selected'
+          assert paths, 'No cached inputs selected'
           subprocess.run(['nix', 'copy', '--from',
                           'https://cache.nixos.org', *paths], check=True)
           PY

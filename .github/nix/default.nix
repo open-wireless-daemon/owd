@@ -64,17 +64,12 @@ let
     globalTimeout = 3 * 60 * 60;
     nodes.machine = { ... }: {
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
-      # Older kernel packages lack the metadata used by current NixOS.
-      system.boot.loader.kernelFile = if pkgs.stdenv.hostPlatform.isx86
-        then "bzImage" else "Image";
       boot.kernelModules = [
         "af_alg" "algif_hash" "algif_skcipher" "algif_aead"
         "pkcs8_key_parser"
       ] ++ lib.optionals integration [ "mac80211_hwsim" "veth" ];
       boot.extraModprobeConfig = "options mac80211_hwsim radios=0";
       hardware.firmware = lib.optional integration pkgs.wireless-regdb;
-      # QEMU supplies the VM's device tree, including with historical kernels.
-      hardware.deviceTree.enable = false;
       networking.useDHCP = false;
       networking.firewall.enable = false;
       # Load the drivers used by these VMs, not generic PC/GPU drivers.
@@ -122,12 +117,14 @@ assert !sanitizers || (cc == "clang" && libc == "glibc");
 {
   inherit (packages) ell owd;
   inherit kernels test;
-  # Query the actual VM kernel after NixOS applies its module options.
-  kernelInputs = let
+  # Require cached kernels and toolchains before building the test packages.
+  cachedInputs = let
     kernel = test.nodes.machine.boot.kernelPackages.kernel;
+    toolchains = [ packages.ell.stdenv ]
+      ++ lib.optionals integration [ peers.stdenv dhcp.stdenv ];
   in assert kernel.outPath == kernels.kernel.outPath;
-    lib.unique (map toString [
+    lib.unique (map toString ([
       kernel (kernel.modules or kernel.out) kernel.configfile
-    ]);
+    ] ++ lib.concatMap (stdenv: [ stdenv.cc stdenv ]) toolchains));
   driver = test.driver;
 }

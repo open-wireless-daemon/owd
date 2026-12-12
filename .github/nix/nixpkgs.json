@@ -1,4 +1,4 @@
 {
-  "url": "https://releases.nixos.org/nixpkgs/nixpkgs-26.11pre1126808.619c39f6eac5/nixexprs.tar.xz",
-  "sha256": "sha256-3Xq+XlDu5l+UJ0cc+Jigs84+tz7Qu92NgXVHgJwC52M="
+  "url": "https://releases.nixos.org/nixos/26.11/nixos-26.11.1731.4d32be5ef474/nixexprs.tar.xz",
+  "sha256": "1vc0rsvc93n5rj6li0q8yhypzl4shaq663n3hnii99n0ps9w8scs"
 }
