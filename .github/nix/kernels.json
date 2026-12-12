@@ -1,30 +1,32 @@
 {
   "5.10": {
-    "version": "5.10.276",
-    "hash": "sha256-iOCvXu7sI09Ty0X2H6YeJZL4IkvozfkZ7IzGtTBo4Qo="
+    "version": "5.10.270",
+    "package": "linux_5_10",
+    "nixpkgs": "nixpkgs-legacy.json"
   },
   "5.15": {
-    "version": "5.15.227",
-    "hash": "sha256-6GbFJAkOjSaOtJQx90ftVh73+icDAHP0DEvy5ryb1f4="
+    "version": "5.15.221",
+    "package": "linux_5_15",
+    "nixpkgs": "nixpkgs-legacy.json"
   },
   "6.1": {
-    "version": "6.1.193",
-    "hash": "sha256-5HJ2u7yKoZHFQh/y9uDah+JQcwQrwkLkr7HlOrTdzYA="
-  },
-  "6.12": {
-    "version": "6.12.120",
-    "hash": "sha256-AM7zZFKfu7GaoLabKCkq9hXWDTlcr/QRx2x1PjKSrCQ="
-  },
-  "6.18": {
-    "version": "6.18.66",
-    "hash": "sha256-7CC0q8yrVsBlauk6qGnWULNDbttqiM9Ve2b7RJEYEak="
+    "version": "6.1.192",
+    "package": "linux_6_1"
   },
   "6.6": {
-    "version": "6.6.163",
-    "hash": "sha256-CMpX7mFHFJWP/GqmRR40+5b8OYAB5+Fv9/xtv8y5Rog="
+    "version": "6.6.162",
+    "package": "linux_6_6"
+  },
+  "6.12": {
+    "version": "6.12.118",
+    "package": "linux_6_12"
+  },
+  "6.18": {
+    "version": "6.18.64",
+    "package": "linux_6_18"
   },
   "7.3": {
-    "version": "7.3.7",
-    "hash": "sha256-xMu5DBL5DVnkkyC5qwtee33gwV3Vbt5bwMgboWsw5Z0="
+    "version": "7.3.5",
+    "package": "linux_7_3"
   }
 }

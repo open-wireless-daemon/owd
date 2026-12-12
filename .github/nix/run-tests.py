@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -75,7 +76,7 @@ def check_integration(logs, expected):
 
 
 def main():
-    suite, ell, owd, kernel = sys.argv[1:]
+    suite, ell, owd = sys.argv[1:]
     root = Path('/ci')
     logs = root / 'logs'
     logs.mkdir(parents=True)
@@ -117,23 +118,18 @@ def main():
     else:
         tree = root / 'owd'
         python = os.environ['CI_PYTHON']
-        # Packaging adaptation only: use the declared Python environment.
-        for name in ['test-runner', 'run-tests']:
-            path = tree / 'tools' / name
-            lines = path.read_text().splitlines(keepends=True)
-            lines[0] = f'#!{python}\n'
-            path.write_text(''.join(lines))
         expected = sorted(path.name for path in (tree / 'autotests').glob(
             'test*') if path.is_dir())
         if not expected:
             errors.append('No integration suites selected')
         (logs / 'processes').mkdir()
-        os.environ['TMPDIR'] = '/ci/uml-tmp'
-        Path('/ci/uml-tmp').mkdir()
-        command = [python, 'tools/test-runner', '--runner', 'uml',
-                   '--kernel', kernel, '--autotests', 'test*',
+        command = [python, os.environ['CI_INTEGRATION_RUNNER'],
+                   '--testhome', str(tree), '--autotests', 'test*',
+                   '--timeout', '240',
                    '--log', str(logs / 'processes'),
                    '--result', str(logs / 'results.txt')]
+        # Upstream setup requires a controlling terminal and session leader.
+        command = ['script', '-qefc', 'exec ' + shlex.join(command), '/dev/null']
         if run(command, logs / 'console.log', cwd=tree):
             errors.append('Integration runner failed')
         errors.extend(check_integration(logs, expected))

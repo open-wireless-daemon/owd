@@ -97,16 +97,33 @@ jobs:
           if [[ -d .ci-cache ]]; then
             nix copy --from "file://$PWD/.ci-cache" --all --no-check-sigs
           fi
-          nix build --file "$CI_PROJECT/.github/nix" driver \
-            --argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell" \
-            --argstr system "$CI_ARCH-linux" --argstr cc "$CI_CC" \
-            --argstr libc "$CI_LIBC" --arg sanitizers "$CI_SANITIZERS" \
-            --argstr series "$CI_SERIES" --argstr suite "$CI_SUITE" \
+          nix_args=(
+            --file "$CI_PROJECT/.github/nix"
+            --argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell"
+            --argstr system "$CI_ARCH-linux" --argstr cc "$CI_CC"
+            --argstr libc "$CI_LIBC" --arg sanitizers "$CI_SANITIZERS"
+            --argstr series "$CI_SERIES" --argstr suite "$CI_SUITE"
+          )
+          # Fetch kernels explicitly: a cache miss must not start a build.
+          nix eval "${nix_args[@]}" kernelInputs --json \
+            --option allow-import-from-derivation false \
+            | tee .ci-logs/kernel-inputs.json
+          python3 - <<'PY'
+          import json
+          import subprocess
+          with open('.ci-logs/kernel-inputs.json') as source:
+              paths = json.load(source)
+          assert paths, 'No kernel outputs selected'
+          subprocess.run(['nix', 'copy', '--from',
+                          'https://cache.nixos.org', *paths], check=True)
+          PY
+          nix build "${nix_args[@]}" driver \
             --out-link .ci-driver -L 2>&1 | tee .ci-logs/build.log
-          nix path-info --recursive --json .ci-driver > .ci-logs/closure.json
+          driver=$(readlink -f .ci-driver)
+          nix path-info --recursive --json "$driver" > .ci-logs/closure.json
           # Retain the current closure, not every previously restored pair.
           rm -rf -- .ci-cache
-          nix copy --to "file://$PWD/.ci-cache" .ci-driver
+          nix copy --to "file://$PWD/.ci-cache" "$driver"
       # Save successful builds even when the subsequent tests find a bug.
       - name: Save Nix closure cache
         if: steps.cache.outputs.cache-hit != 'true'
