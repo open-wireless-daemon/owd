@@ -9,10 +9,11 @@ Create both branches before starting validation. Other automatic runs
 use the companion's master branch.
 
 The test environments live in .github/nix. nixpkgs.json pins compilers,
-libraries, Python, QEMU, and other dependencies; kernels.json pins kernel
-releases; peers.nix pins hostapd and wpa_supplicant. dhcp.nix supplies the
-ISC DHCP tools required by the upstream integration fixtures. The Nix installer and
-GitHub Actions are also pinned.
+libraries, Python, QEMU, and other dependencies. kernels.json selects stock
+Nixpkgs kernels; nixpkgs-legacy.json supplies historical kernel packages.
+peers.nix pins hostapd and wpa_supplicant. dhcp.nix supplies the ISC DHCP
+tools required by the upstream integration fixtures. The Nix installer
+and GitHub Actions are also pinned.
 
 Coverage
 --------
@@ -27,36 +28,44 @@ ci-matrix.py generates these profiles:
   GCC 15 / glibc                 ARM64         Unit         Latest
 
 The kernel series are 5.10, 5.15, 6.1, 6.6, 6.12, 6.18, and 7.3. Exact
-patch releases are in kernels.json. All kernels build with GCC 14.
-Compiler, libc, and sanitizer selections apply to both OWD and ELL;
-test helpers and the NixOS base system use their pinned defaults.
+patch releases are in kernels.json. CI downloads the unmodified kernels,
+modules, and configurations from cache.nixos.org. A missing cache entry
+fails the job instead of compiling a kernel. This matrix describes test
+coverage, not OWD's supported kernel versions.
+
+Each job boots one NixOS VM with the selected kernel. Compiler, libc, and
+sanitizer selections apply to OWD and ELL; the kernel, test helpers, and
+NixOS base system use their pinned package defaults.
 
 Unit tests run make check for both projects in a NixOS VM with
 CAP_NET_ADMIN and writable sysctls. Guests set crypto.af_alg_restrict=0
 to expose the full AF_ALG algorithm set on newer kernels. Every unit
-executable receives --all
-to include expensive tests. ELL's certificate checks also run. A preflight
-checks crypto and key capabilities, and sanitizer builds verify ASan and
-UBSan instrumentation. Failed or skipped TAP cases, incomplete results,
-and sanitizer diagnostics fail CI.
+executable receives --all to include expensive tests. ELL's certificate
+checks also run. A preflight checks crypto and key capabilities, and
+sanitizer builds verify ASan and UBSan instrumentation. Failed or skipped
+TAP cases, incomplete results, and sanitizer diagnostics fail CI.
 
-Integration tests run all OWD autotests/test* suites through the upstream
-mac80211_hwsim UML runner, inside a NixOS VM. The matrix selects the UML
-kernel; the outer VM uses Nixpkgs' default kernel. The environment supplies
-Python 3.12, Nix interpreter paths, and a headless phonesim wrapper. Result
-checks reject incomplete runs, exceptions, failed or skipped tests, and
-sanitizer diagnostics, including failures the upstream runner labels PASS.
+Integration tests run all OWD autotests/test* suites directly inside the
+VM using upstream tools/run-tests. integration.py adapts the guest harness
+to the already booted VM, retaining upstream setup, execution, cleanup,
+and result reporting. There is no nested VM or UML kernel. The VM loads
+mac80211_hwsim with zero initial radios and provides a connected eth0/eth1
+veth pair for the wired tests. Its network devices are managed by the tests.
+
+The environment supplies Python 3.12, a controlling terminal, and a headless
+phonesim wrapper. Result checks reject incomplete runs, exceptions, failed
+or skipped tests, and sanitizer diagnostics, including failures the
+upstream runner labels PASS.
 
 Known application and runner failures remain visible in CI:
 
-  - Linux 6.16 removed UML's multicast transport, which the runner still
-    requests with eth0=mcast and eth1=mcast.
   - GCC 15/musl exposes portability errors in ELL.
-  - The PKCS#8 tests assume a loaded module and skip a built-in parser.
   - ELL's ECDSA TLS cases use incompatible RSA certificate fixtures.
   - Sanitizers expose callback, memory-operation, and test-cleanup defects.
 
-These need separate source fixes.
+These need separate source fixes. The upstream UML launcher's removed
+multicast transport and the tests' built-in PKCS#8 parser detection issue
+remain outside this setup: CI uses QEMU and loads the stock parser module.
 
 Scheduling and logs
 -------------------
@@ -78,8 +87,8 @@ logs or download artifacts.
 
 Lint runs on pushes and PRs with pinned gitlint and Linux checkpatch. It
 checks every commit message, including merges, and the complete branch
-diff, including changes introduced by merges. actionlint and regression tests
-for the CI result checker also run.
+diff, including changes introduced by merges. actionlint and regression
+tests for the CI result checker also run.
 
 Local use
 ---------
@@ -93,8 +102,7 @@ From the directory containing the owd and ell clones:
   ./ci-driver/bin/nixos-test-driver -o "$PWD/ci-logs"
 
 Use a Linux host with Nix and KVM. Tests run as root inside the VM and need
-no host sudo. Builds default to the host architecture; integration tests
-require x86_64.
+no host sudo. Builds default to the host architecture.
 
 Select other profiles with:
 
