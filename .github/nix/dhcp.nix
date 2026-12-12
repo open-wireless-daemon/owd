@@ -14,9 +14,6 @@ pkgs.gcc13Stdenv.mkDerivation rec {
     "--sysconfdir=/etc" "--localstatedir=/var"
     "--with-randomdev=/dev/urandom"
   ];
-  preConfigure = ''
-    substituteInPlace configure --replace-fail /usr/bin/file ${pkgs.file}/bin/file
-  '';
   enableParallelBuilding = true;
   # Tests provide their own dhclient script and configuration files.
   installPhase = ''

@@ -21,6 +21,8 @@ let
       autoreconfHook pkg-config openssl xxd python312Packages.docutils
     ];
     enableParallelBuilding = true;
+    # Silent rules discard OpenSSL diagnostics when fixture generation fails.
+    makeFlags = [ "V=1" ];
     dontStrip = sanitizers;
     configureFlags = [ "--enable-maintainer-mode" "--enable-debug" ];
     preConfigure = lib.optionalString sanitizers ''
