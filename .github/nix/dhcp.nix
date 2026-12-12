@@ -9,6 +9,8 @@ pkgs.gcc13Stdenv.mkDerivation rec {
     hash = "sha256-CsQWu1WZfKhjIXT9EHN/1hzbjbonUhYKM1d1vCHcc8c=";
   };
   nativeBuildInputs = [ pkgs.perl pkgs.file ];
+  # Keep const-qualification diagnostics from newer libc headers as warnings.
+  env.NIX_CFLAGS_COMPILE = "-Wno-error=discarded-qualifiers";
   configureFlags = [
     "--enable-dhcpv6" "--enable-execute" "--enable-failover"
     "--sysconfdir=/etc" "--localstatedir=/var"
