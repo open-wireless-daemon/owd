@@ -74,7 +74,8 @@ let
         diskSize = 8192;
         writableStore = false;
         # The driver uses a serial channel. Tests own all network devices.
-        qemu.networkingOptions = lib.mkForce [];
+        # An empty list lets QEMU create its default NIC.
+        qemu.networkingOptions = lib.mkForce [ "-nic none" ];
         vlans = lib.mkForce [];
       };
       services.udev.enable = true;
