@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute upstream tests; reject false passes without changing the harness."""
+"""Execute the test suites; reject false passes without changing the harness."""
 from pathlib import Path
 import os
 import re
@@ -128,7 +128,7 @@ def main():
                    '--timeout', '240',
                    '--log', str(logs / 'processes'),
                    '--result', str(logs / 'results.txt')]
-        # Upstream setup requires a controlling terminal and session leader.
+        # Test setup requires a controlling terminal and session leader.
         command = ['script', '-qefc', 'exec ' + shlex.join(command), '/dev/null']
         if run(command, logs / 'console.log', cwd=tree):
             errors.append('Integration runner failed')

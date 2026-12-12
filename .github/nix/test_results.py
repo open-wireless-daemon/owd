@@ -1,4 +1,4 @@
-"""Regression checks for false-green cases in the upstream test runners."""
+"""Regression checks for false-green cases in the test runners."""
 import importlib.util
 from pathlib import Path
 import tempfile

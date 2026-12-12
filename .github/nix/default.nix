@@ -111,7 +111,7 @@ let
           machine.execute("mkdir -p /ci/logs")
           machine.execute("journalctl -b > /ci/logs/journal.log")
           machine.copy_from_machine("/ci/logs", "test-logs")
-      assert status == 0, "Upstream tests failed; see test-logs"
+      assert status == 0, "Tests failed; see test-logs"
     '';
   };
 in

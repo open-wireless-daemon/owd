@@ -1,5 +1,5 @@
 { pkgs }:
-# The upstream integration fixtures require ISC dhcpd and dhclient.
+# The integration fixtures require ISC dhcpd and dhclient.
 # ISC DHCP is no longer in Nixpkgs; keep it confined to the test guest.
 pkgs.gcc13Stdenv.mkDerivation rec {
   pname = "owd-test-dhcp";

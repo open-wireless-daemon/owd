@@ -36,7 +36,7 @@ let
       test -r "$LIBS"
     '';
     postInstall = ''
-      # Keep the upstream Makefile, fixtures, and check-local certificate tests.
+      # Keep the Makefile, fixtures, and check-local certificate tests.
       mkdir -p "$tests"
       cp -a . "$tests/"
       make --no-print-directory \

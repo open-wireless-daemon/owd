@@ -131,7 +131,7 @@ jobs:
         with:
           path: .ci-cache
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Run upstream suites in the VM
+      - name: Run test suites in the VM
         run: |
           .ci-driver/bin/nixos-test-driver -o "$PWD/.ci-logs" \
             --junit-xml "$PWD/.ci-logs/junit.xml" 2>&1 |
