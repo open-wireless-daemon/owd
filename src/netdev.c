@@ -5335,6 +5335,13 @@ static bool netdev_get_fw_scan_cb(int err, struct l_queue *bss_list,
 
 	netdev->fw_roam_bss = bss;
 
+	/* Open networks have no security IE or EAPOL exchange. */
+	if (!netdev->handshake->supplicant_ie &&
+				!netdev->handshake->settings_8021x) {
+		netdev_connect_ok(netdev);
+		return false;
+	}
+
 	handshake_state_set_authenticator_ie(netdev->handshake, bss->rsne);
 
 	if (is_offload(netdev->handshake)) {
