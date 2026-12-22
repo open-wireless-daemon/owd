@@ -13,6 +13,7 @@ let
   python = if !integration then pkgs.python312 else
     pkgs.python312.withPackages (p: with p; [
     dbus-python pygobject3 prettytable termcolor pyroute2 scapy pycryptodome
+    packaging
   ]);
   peers = import ./peers.nix { inherit pkgs; owdSrc = packages.owd.src; };
   dhcp = import ./dhcp.nix { inherit pkgs; };
