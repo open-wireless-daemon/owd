@@ -56,10 +56,6 @@ let
     fi
     ${lib.optionalString integration ''
       ip link add eth0 type veth peer name eth1
-      # machine.execute buffers stdout. Forward suite starts over the serial
-      # console until the guest runner (which inherits this PID) exits.
-      tail --pid=$$ -n +1 -F /ci/logs/console.log 2>/dev/null |
-        grep --line-buffered '^Starting ' > /dev/console &
     ''}
     exec ${python}/bin/python3 ${./run-tests.py} ${suite} \
       ${packages.ell.tests} ${packages.owd.tests}

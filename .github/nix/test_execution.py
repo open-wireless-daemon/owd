@@ -16,10 +16,11 @@ class Execution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'console.log'
             runner = Path(__file__).with_name('run-tests.py').resolve()
-            command = ['script', '-qefc', 'printf terminal-ready', '/dev/null']
+            command = ['printf', 'terminal-ready']
             code = ('import runpy, sys\nfrom pathlib import Path\n'
                     f'run = runpy.run_path({str(runner)!r})["run"]\n'
-                    f'sys.exit(run({command!r}, Path({str(log)!r})))\n')
+                    f'sys.exit(run({command!r}, Path({str(log)!r}), '
+                    'terminal=True))\n')
             # Like machine.execute(), keep the shell in the terminal's
             # foreground group while timeout creates another process group.
             shell = 'set -o pipefail; timeout 3 ' + shlex.join(
@@ -39,7 +40,8 @@ class Execution(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertEqual(log.read_text(), 'terminal-ready')
+            self.assertEqual(result.stdout, 'terminal-ready')
+            self.assertIn('\nterminal-ready\n', log.read_text())
 
 
 if __name__ == '__main__':

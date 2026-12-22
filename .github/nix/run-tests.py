@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Execute the test suites; reject false passes without changing the harness."""
+from contextlib import nullcontext
 from pathlib import Path
 import os
 import re
@@ -17,8 +18,16 @@ SANITIZER = re.compile(
 IWD_CRASH = re.compile(r'Aborting \(signal \d+\) \[|\+{8} backtrace \+{8}')
 
 
-def run(command, log, cwd=None, *, deadline=None):
-    with log.open('w') as output:
+def run(command, log, cwd=None, *, deadline=None, terminal=False):
+    if terminal:
+        # The harness needs a controlling terminal. Let script(1) record the
+        # transcript and stream it to the NixOS driver's serial port (stderr).
+        command = ['script', '-qefc', 'exec ' + shlex.join(command), str(log)]
+        destination = nullcontext(sys.stderr)
+    else:
+        destination = log.open('w')
+
+    with destination as output:
         try:
             # Do not let script(1) read the VM driver's control terminal.
             timeout = None if deadline is None else deadline - time.monotonic()
@@ -29,7 +38,8 @@ def run(command, log, cwd=None, *, deadline=None):
         except subprocess.TimeoutExpired:
             output.write('\nCI timeout\n')
             status = 124
-    print(log.read_text(errors='replace'), flush=True)
+    if not terminal:
+        print(log.read_text(errors='replace'), flush=True)
     return status
 
 
@@ -139,9 +149,8 @@ def main():
                    '--timeout', '240',
                    '--log', str(logs / 'processes'),
                    '--result', str(logs / 'results.txt')]
-        # Test setup requires a controlling terminal and session leader.
-        command = ['script', '-qefc', 'exec ' + shlex.join(command), '/dev/null']
-        if run(command, logs / 'console.log', cwd=tree, deadline=deadline):
+        if run(command, logs / 'console.log', cwd=tree, deadline=deadline,
+               terminal=True):
             errors.append('Integration runner failed')
         errors.extend(check_integration(logs, expected))
     for error in errors:
