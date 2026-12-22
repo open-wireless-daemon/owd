@@ -9,9 +9,11 @@ pushes to ci/* use the same branch name in the companion repository.
 Create both branches before starting validation. Other automatic runs
 use the companion's master branch.
 
-The first attempt saves both SHAs in the source-revisions artifact for
-31 days. Full reruns restore that pair. Missing revisions or unavailable
-commits fail the run. Start a new run to test a newer companion.
+The resolve job records both SHAs in its upload step name and saves a
+source-revisions artifact for each attempt. Full reruns read the original
+step name from GitHub because a rerun can remove earlier artifacts.
+Missing or ambiguous records and unavailable commits fail the run.
+Start a new run to test a newer companion.
 
 The test environments live in .github/nix. nixpkgs.json pins an immutable
 Nixpkgs 26.11 stable snapshot for compilers, libraries, Python, QEMU, and

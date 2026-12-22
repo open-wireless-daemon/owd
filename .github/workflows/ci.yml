@@ -28,6 +28,9 @@ jobs:
     name: Resolve source revisions
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       owd_sha: ${{ steps.revisions.outputs.owd_sha }}
       ell_sha: ${{ steps.revisions.outputs.ell_sha }}
@@ -47,19 +50,26 @@ jobs:
           ref: ${{ inputs.ell_ref || (startsWith(github.ref_name, 'ci/') && github.ref_name) || 'master' }}
           path: ell
           persist-credentials: false
+      # Full reruns can delete artifacts. The first attempt's step names
+      # survive, including the two validated SHAs in the upload step below.
       - name: Restore original source revisions
         if: github.run_attempt != 1
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: source-revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh api --paginate "$run/attempts/1/jobs" --jq '
+            .jobs[].steps[]? | select(.conclusion == "success") |
+            .name | capture("^Pin OWD (?<owd>[0-9a-f]{40}) and ELL (?<ell>[0-9a-f]{40})$") |
+            "owd_sha=\(.owd)\nell_sha=\(.ell)"
+          ' > source-revisions.txt
       - name: Verify and export source revisions
         id: revisions
         run: bash "$CI_PROJECT/.github/scripts/revisions.sh" "$CI_PROJECT"
-      - name: Save source revisions for reruns
-        if: github.run_attempt == 1
+      - name: Pin OWD ${{ steps.revisions.outputs.owd_sha }} and ELL ${{ steps.revisions.outputs.ell_sha }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: source-revisions
+          name: source-revisions-attempt-${{ github.run_attempt }}
           path: source-revisions.txt
           if-no-files-found: error
           retention-days: 31
