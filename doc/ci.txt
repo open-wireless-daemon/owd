@@ -8,6 +8,10 @@ pushes to ci/* use the same branch name in the companion repository.
 Create both branches before starting validation. Other automatic runs
 use the companion's master branch.
 
+The first attempt saves both SHAs in the source-revisions artifact for
+31 days. Full reruns restore that pair. Missing revisions or unavailable
+commits fail the run. Start a new run to test a newer companion.
+
 The test environments live in .github/nix. nixpkgs.json pins an immutable
 Nixpkgs 26.11 stable snapshot for compilers, libraries, Python, QEMU, and
 other dependencies. kernels.json selects stock kernels from that revision.
@@ -57,8 +61,9 @@ mac80211_hwsim with zero initial radios and provides a connected eth0/eth1
 veth pair for the wired tests. Its network devices are managed by the tests.
 
 The environment supplies Python 3.12, a controlling terminal, and a headless
-phonesim wrapper. Result checks reject incomplete runs, exceptions, failed
-or skipped tests, and sanitizer diagnostics, including failures the
+phonesim wrapper. Each suite announces its start on the VM console.
+Result checks reject incomplete runs, exceptions, failed or skipped tests,
+sanitizer diagnostics and IWD crash reports, including failures the
 runner labels PASS.
 
 Known application and runner failures remain visible in CI:
@@ -80,14 +85,15 @@ repository, although GitHub can replace an older pending job in the same
 group. OWD and ELL runs are independent across repositories and require no
 cross-repository credentials.
 
-Nix's public cache supplies dependencies. A GitHub cache saves the built
-test environment before running tests, allowing reuse even when tests
-fail. Cache keys include the profile, CI definitions, and source pair.
+GitHub caches local build outputs before tests run. For paths signed by
+cache.nixos.org, the cache stores only the prerequisite path names. Nix
+fetches those dependencies before importing local outputs. Cache keys
+include the profile, CI definitions and source pair.
 
-Each job uploads build and VM logs, the guest journal, per-test results,
-source SHAs, dependency pins, and a Nix closure manifest. Artifacts are
-retained for 14 days. Runs are public; GitHub may require sign-in to view
-logs or download artifacts.
+Each attempt uploads build and VM logs, the guest journal, per-test
+results, source SHAs, dependency pins and a Nix closure manifest. Log
+artifacts are retained for 14 days. Runs are public. GitHub may require
+sign-in to view logs or download artifacts.
 
 Lint runs on pushes and PRs with pinned gitlint and Linux checkpatch. It
 checks every commit message, including merges, and the complete branch

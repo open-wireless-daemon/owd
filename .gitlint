@@ -3,6 +3,10 @@
 ignore=body-is-missing,body-min-length
 regex-style-search=true
 ignore-merge-commits=false
+ignore-fixup-commits=false
+ignore-fixup-amend-commits=false
+ignore-squash-commits=false
+ignore-revert-commits=false
 
 [title-max-length]
 line-length=50
@@ -12,4 +16,4 @@ line-length=72
 
 [ignore-body-lines]
 # Preserve quoted/indented diagnostics and attribution/provenance trailers.
-regex=^([ \t>]|[A-Za-z][A-Za-z0-9-]*: )
+regex=(?i)^([ \t>]|([a-z][a-z-]*-by|fixes|link): )

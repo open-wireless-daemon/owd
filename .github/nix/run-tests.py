@@ -7,21 +7,24 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 SANITIZER = re.compile(
     r'(AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|'
     r'runtime error:|Sanitizer:DEADLYSIGNAL)')
+IWD_CRASH = re.compile(r'Aborting \(signal \d+\) \[|\+{8} backtrace \+{8}')
 
 
-def run(command, log, cwd=None):
+def run(command, log, cwd=None, *, deadline=None):
     with log.open('w') as output:
         try:
             # Do not let script(1) read the VM driver's control terminal.
+            timeout = None if deadline is None else deadline - time.monotonic()
             result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
-                                    stdout=output,
-                                    stderr=subprocess.STDOUT, timeout=7200)
+                                    stdout=output, stderr=subprocess.STDOUT,
+                                    timeout=timeout)
             status = result.returncode
         except subprocess.TimeoutExpired:
             output.write('\nCI timeout\n')
@@ -71,9 +74,13 @@ def check_integration(logs, expected):
         if int(passed) == 0 or int(failed) or int(skipped):
             errors.append(f'Failed, skipped, or empty suite: {name}')
     for path in logs.rglob('*'):
-        if path.is_file() and SANITIZER.search(
-                path.read_text(errors='replace')):
+        if not path.is_file():
+            continue
+        text = path.read_text(errors='replace')
+        if SANITIZER.search(text):
             errors.append(f'Sanitizer diagnostic: {path}')
+        if IWD_CRASH.search(text):
+            errors.append(f'IWD crash: {path}')
     return errors
 
 
@@ -93,13 +100,15 @@ def main():
     os.environ.update(ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',
                       UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1:' +
                       os.environ.get('UBSAN_OPTIONS', ''))
+    deadline = time.monotonic() + int(os.environ['CI_SUITE_TIMEOUT'])
     if suite == 'unit':
         cap = int(next(line.split()[1] for line in
                        Path('/proc/self/status').read_text().splitlines()
                        if line.startswith('CapEff:')), 16)
         if not cap & (1 << 12):
             errors.append('CAP_NET_ADMIN unavailable')
-        if run([str(root / 'ell/ci-capabilities')], logs / 'capabilities.log'):
+        if run([str(root / 'ell/ci-capabilities')], logs / 'capabilities.log',
+               deadline=deadline):
             errors.append('Missing required crypto capabilities')
         wrapper = root / 'all-tests'
         wrapper.write_text('#!/bin/sh\nexec "$@" --all\n')
@@ -107,7 +116,7 @@ def main():
         for project in ['ell', 'owd']:
             tree = root / project
             if run(['make', '-k', '-j1', 'check', f'LOG_COMPILER={wrapper}'],
-                   logs / f'{project}-check.log', cwd=tree):
+                   logs / f'{project}-check.log', cwd=tree, deadline=deadline):
                 errors.append(f'{project}: make check failed')
             errors.extend(check_unit(tree))
             target = logs / project
@@ -132,7 +141,7 @@ def main():
                    '--result', str(logs / 'results.txt')]
         # Test setup requires a controlling terminal and session leader.
         command = ['script', '-qefc', 'exec ' + shlex.join(command), '/dev/null']
-        if run(command, logs / 'console.log', cwd=tree):
+        if run(command, logs / 'console.log', cwd=tree, deadline=deadline):
             errors.append('Integration runner failed')
         errors.extend(check_integration(logs, expected))
     for error in errors:

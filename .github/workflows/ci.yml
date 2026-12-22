@@ -37,18 +37,29 @@ jobs:
           path: owd
           persist-credentials: false
       - name: Resolve ELL revision
+        if: github.run_attempt == 1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: open-wireless-daemon/ell
           ref: ${{ inputs.ell_ref || (startsWith(github.ref_name, 'ci/') && github.ref_name) || 'master' }}
           path: ell
           persist-credentials: false
-      - name: Export source revisions
+      - name: Restore original source revisions
+        if: github.run_attempt != 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-revisions
+      - name: Verify and export source revisions
         id: revisions
-        run: |
-          for project in ell owd; do
-            printf '%s_sha=%s\n' "$project" "$(git -C "$project" rev-parse HEAD)"
-          done >> "$GITHUB_OUTPUT"
+        run: bash owd/.github/scripts/revisions.sh owd
+      - name: Save source revisions for reruns
+        if: github.run_attempt == 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: source-revisions
+          path: source-revisions.txt
+          if-no-files-found: error
+          retention-days: 31
       - name: Generate coverage matrix
         id: matrix
         run: |

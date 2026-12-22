@@ -74,28 +74,37 @@ jobs:
           install_url: https://releases.nixos.org/nix/nix-2.33.1/install
           install_sha256: 2bbe0d388d1bee5ee60ed67b844f428b6031a1b7c42d7d03319ad7133867290d
       - name: Record inputs
+        id: inputs
+        env:
+          OWD_SHA: ${{ inputs.owd_sha }}
+          ELL_SHA: ${{ inputs.ell_sha }}
+          CI_HASH: ${{ hashFiles(format('{0}/.github/nix/**', inputs.project)) }}
         run: |
           mkdir -p .ci-logs
-          for project in ell owd; do
-            printf '%s %s\n' "$project" "$(git -C "$project" rev-parse HEAD)"
-          done | tee .ci-logs/revisions.txt
+          test "$(git -C owd rev-parse HEAD)" = "$OWD_SHA"
+          test "$(git -C ell rev-parse HEAD)" = "$ELL_SHA"
+          printf 'owd %s\nell %s\n' "$OWD_SHA" "$ELL_SHA" | tee .ci-logs/revisions.txt
           cp "$CI_PROJECT/.github/nix/"*.json .ci-logs/
           printf '%s %s %s sanitizers=%s kernel=%s suite=%s\n' \
             "$CI_ARCH" "$CI_CC" "$CI_LIBC" "$CI_SANITIZERS" \
             "$CI_SERIES" "$CI_SUITE" | tee .ci-logs/profile.txt
           cat .ci-logs/{revisions,profile}.txt >> "$GITHUB_STEP_SUMMARY"
-      - name: Restore Nix closure cache
+          echo "prefix=nix-local-$CI_ARCH-$CI_CC-$CI_LIBC-$CI_SANITIZERS-$CI_SUITE-$CI_SERIES-$CI_HASH-" >> "$GITHUB_OUTPUT"
+      - name: Restore local Nix builds
         id: cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ci-cache
-          key: nix-${{ inputs.arch }}-${{ inputs.cc }}-${{ inputs.libc }}-${{ inputs.sanitizers }}-${{ inputs.suite }}-${{ inputs.series }}-${{ hashFiles(format('{0}/.github/nix/**', inputs.project)) }}-${{ inputs.owd_sha }}-${{ inputs.ell_sha }}
-          restore-keys: |
-            nix-${{ inputs.arch }}-${{ inputs.cc }}-${{ inputs.libc }}-${{ inputs.sanitizers }}-${{ inputs.suite }}-${{ inputs.series }}-${{ hashFiles(format('{0}/.github/nix/**', inputs.project)) }}-
+          key: ${{ steps.inputs.outputs.prefix }}${{ inputs.owd_sha }}-${{ inputs.ell_sha }}
+          restore-keys: ${{ steps.inputs.outputs.prefix }}
       - name: Build declared test environment
         run: |
-          if [[ -d .ci-cache ]]; then
-            nix copy --from "file://$PWD/.ci-cache" --all --no-check-sigs
+          if [[ -f .ci-cache/local.nar ]]; then
+            # All references must be present before importing local outputs.
+            if ! nix copy --from https://cache.nixos.org --stdin < .ci-cache/public-paths ||
+               ! nix-store --import < .ci-cache/local.nar; then
+              echo "::warning::Could not restore local builds. Continuing with Nix."
+            fi
           fi
           nix_args=(
             --file "$CI_PROJECT/.github/nix"
@@ -121,11 +130,11 @@ jobs:
             --out-link .ci-driver -L 2>&1 | tee .ci-logs/build.log
           driver=$(readlink -f .ci-driver)
           nix path-info --recursive --json "$driver" > .ci-logs/closure.json
-          # Retain the current closure, not every previously restored pair.
-          rm -rf -- .ci-cache
-          nix copy --to "file://$PWD/.ci-cache" "$driver"
       # Save successful builds even when the subsequent tests find a bug.
-      - name: Save Nix closure cache
+      - name: Export local Nix builds
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python3 "$CI_PROJECT/.github/scripts/export-builds.py"
+      - name: Save local Nix builds
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -140,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: logs-${{ inputs.suite }}-${{ inputs.arch }}-${{ inputs.cc }}-${{ inputs.libc }}-${{ inputs.sanitizers }}-${{ inputs.series }}
+          name: logs-${{ inputs.suite }}-${{ inputs.arch }}-${{ inputs.cc }}-${{ inputs.libc }}-${{ inputs.sanitizers }}-${{ inputs.series }}-attempt-${{ github.run_attempt }}
           retention-days: 14
           include-hidden-files: true
           if-no-files-found: error

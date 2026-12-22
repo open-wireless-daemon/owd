@@ -47,6 +47,16 @@ class Results(unittest.TestCase):
         self.assertEqual(self.integration('| test-example | 2 | 0 | 0 | 1 |'),
                          [])
 
+    def test_crash_only_in_daemon_log(self):
+        directory = self.path / 'processes/test-example'
+        directory.mkdir(parents=True)
+        for marker in ['Aborting (signal 6) [/ci/owd/src/iwd]',
+                       '++++++++ backtrace ++++++++']:
+            with self.subTest(marker=marker):
+                (directory / 'iwd').write_text('04:21:44.423555: ' + marker)
+                errors = self.integration('| test-example | 2 | 0 | 0 | 1 |')
+                self.assertTrue(any('IWD crash' in error for error in errors))
+
     def test_uncaught_setup_exception_with_other_passing_cases(self):
         self.assertTrue(self.integration('Example threw an uncaught exception'
                                          '\n| test-example | 2 | 0 | 0 | 1 |'))

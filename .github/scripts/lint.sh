@@ -37,7 +37,14 @@ for commit in $(git rev-list --reverse "$base..$head"); do
 		echo 'Signed-off-by trailers are not used here; see HACKING.'
 		status=1
 	fi
-	git show --format= --no-ext-diff --no-renames "$commit" |
+	# Combined diffs have @@@ hunks that checkpatch cannot read. Show
+	# conflict resolutions against Git's automatic merge. For octopus
+	# merges, which cannot be remerged, compare with the first parent.
+	merge_diff=--remerge-diff
+	if git rev-parse --verify --quiet "$commit^3" >/dev/null; then
+		merge_diff=--diff-merges=first-parent
+	fi
+	git show --format= --no-ext-diff --no-renames "$merge_diff" "$commit" |
 		check_patch || status=1
 done
 exit "$status"

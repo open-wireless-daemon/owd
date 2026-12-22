@@ -11,15 +11,17 @@ let
       "sha256-58z9AHy0VXDYopYLn3EfPnImR1hYYJI6rcJ8wpHgZeM=";
   };
   revision = "adc218676eef25575469234709c2d87185ca223a";
-  checkpatch = pkgs.linkFarm "checkpatch" (pkgs.lib.mapAttrsToList
-    (name: hash: {
-      inherit name;
-      path = pkgs.fetchurl {
-        url = "https://raw.githubusercontent.com/torvalds/linux/"
-          + "${revision}/scripts/${name}";
-        inherit hash;
-      };
-    }) hashes);
+  files = pkgs.lib.mapAttrs (name: hash: pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/torvalds/linux/"
+      + "${revision}/scripts/${name}";
+    inherit hash;
+  }) hashes;
+  # checkpatch looks for its dictionaries next to the resolved script path.
+  checkpatch = pkgs.runCommand "checkpatch" {} ''
+    mkdir "$out"
+    ${pkgs.lib.concatMapAttrsStringSep "\n"
+      (name: path: "cp ${path} $out/${name}") files}
+  '';
 in pkgs.mkShell {
   packages = with pkgs; [ git gitlint perl actionlint shellcheck ];
   CHECKPATCH = "${checkpatch}/checkpatch.pl";

@@ -10,12 +10,16 @@ let
   };
   kernels = import ./kernels.nix { inherit pkgs series; };
   integration = suite == "integration";
+  suiteTimeout = 2 * 60 * 60;
   python = if !integration then pkgs.python312 else
     pkgs.python312.withPackages (p: with p; [
-    dbus-python pygobject3 prettytable termcolor pyroute2 scapy pycryptodome
-    packaging
-  ]);
-  peers = import ./peers.nix { inherit pkgs; owdSrc = packages.owd.src; };
+      dbus-python pygobject3 prettytable termcolor pyroute2 scapy pycryptodome
+      packaging
+    ]);
+  peers = import ./peers.nix {
+    inherit pkgs;
+    hostapdConfig = builtins.path { path = "${owdSrc}/doc/hostapd.config"; };
+  };
   dhcp = import ./dhcp.nix { inherit pkgs; };
   phonesim = pkgs.writeShellScriptBin "phonesim" ''
     export QT_QPA_PLATFORM=offscreen
@@ -39,6 +43,7 @@ let
     export DBUS_BROKER=${pkgs.dbus-broker}/bin/dbus-broker
     export CI_PYTHON=${python}/bin/python3
     export CI_INTEGRATION_RUNNER=${./integration.py}
+    export CI_SUITE_TIMEOUT=${toString suiteTimeout}
     ${lib.optionalString sanitizers ''
       export ASAN_SYMBOLIZER_PATH=${pkgs.llvmPackages_18.llvm}/bin/llvm-symbolizer
       export UBSAN_OPTIONS=external_symbolizer_path=$ASAN_SYMBOLIZER_PATH
@@ -51,6 +56,10 @@ let
     fi
     ${lib.optionalString integration ''
       ip link add eth0 type veth peer name eth1
+      # machine.execute buffers stdout. Forward suite starts over the serial
+      # console until the guest runner (which inherits this PID) exits.
+      tail --pid=$$ -n +1 -F /ci/logs/console.log 2>/dev/null |
+        grep --line-buffered '^Starting ' > /dev/console &
     ''}
     exec ${python}/bin/python3 ${./run-tests.py} ${suite} \
       ${packages.ell.tests} ${packages.owd.tests}
@@ -58,7 +67,8 @@ let
   test = pkgs.testers.runNixOSTest {
     name = "owd-ell-${suite}-${series}-${cc}-${libc}"
       + lib.optionalString sanitizers "-sanitizers";
-    globalTimeout = 3 * 60 * 60;
+    # Leave time for boot and copying logs even if the tests time out.
+    globalTimeout = suiteTimeout + 30 * 60;
     nodes.machine = { ... }: {
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
       boot.kernelModules = [
@@ -85,8 +95,11 @@ let
         "d /var/lib/iwd 0755 0 0 -"
         "d /var/lib/dhcp 0755 0 0 -"
         "d /var/run/hostapd 0755 0 0 -"
-      ] ++ lib.optional integration
-        "L /usr/share/phonesim - - - - ${pkgs.ofono-phonesim}/share/phonesim";
+      ] ++ lib.optionals integration [
+        "L /usr/share/phonesim - - - - ${pkgs.ofono-phonesim}/share/phonesim"
+        # autotests/testP2P/dhclient-script calls /sbin/ip directly.
+        "L /sbin/ip - - - - ${pkgs.iproute2}/bin/ip"
+      ];
       environment.systemPackages = [ runtime ];
       system.stateVersion = "26.05";
     };
@@ -95,7 +108,7 @@ let
       machine.wait_for_unit("multi-user.target")
       status = 1
       try:
-          status, output = machine.execute("${execute}", timeout=7500)
+          status, output = machine.execute("${execute}", timeout=${toString (suiteTimeout + 300)})
           print(output)
       finally:
           machine.execute("mkdir -p /ci/logs")

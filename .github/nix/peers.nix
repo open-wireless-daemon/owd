@@ -1,4 +1,4 @@
-{ pkgs, owdSrc }:
+{ pkgs, hostapdConfig }:
 pkgs.gcc14Stdenv.mkDerivation {
   pname = "owd-test-peers";
   version = "4c3c58ba96d2f7984e236d0bb25a08d3464e4243";
@@ -10,7 +10,7 @@ pkgs.gcc14Stdenv.mkDerivation {
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = with pkgs; [ libnl openssl dbus ];
   configurePhase = ''
-    cp ${owdSrc}/doc/hostapd.config hostapd/.config
+    cp ${hostapdConfig} hostapd/.config
     cp wpa_supplicant/defconfig wpa_supplicant/.config
     echo CONFIG_TESTING_OPTIONS=y >> wpa_supplicant/.config
     export NIX_CFLAGS_COMPILE="$NIX_CFLAGS_COMPILE \
