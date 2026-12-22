@@ -1,8 +1,9 @@
 Continuous integration
 ======================
 
-Both repositories test OWD and ELL together. The resolve job records both
-commit SHAs before starting the matrix, so every job tests the same pair.
+Both repositories test OWD and ELL together. Each has one workflow in
+.github/workflows/ci.yml. The resolve job records both commit SHAs before
+starting the test matrix, so every job tests the same pair.
 Manual runs can select a companion branch, tag, commit, or PR ref;
 pushes to ci/* use the same branch name in the companion repository.
 Create both branches before starting validation. Other automatic runs
@@ -79,26 +80,28 @@ remain outside this setup: CI uses QEMU and loads the stock parser module.
 Scheduling and logs
 -------------------
 
-Concurrency groups include both source SHAs and the complete test profile.
+Each profile has one ID, such as unit-x86_64-gcc-glibc-linux-7.3. The ID
+appears in job names, cache keys and log artifacts. Concurrency groups
+include the workflow name, both source SHAs and the profile ID.
 Different pairs run independently. Identical jobs queue within a
 repository, although GitHub can replace an older pending job in the same
 group. OWD and ELL runs are independent across repositories and require no
 cross-repository credentials.
 
 GitHub caches local build outputs before tests run. For paths signed by
-cache.nixos.org, the cache stores only the prerequisite path names. Nix
-fetches those dependencies before importing local outputs. Cache keys
-include the profile, CI definitions and source pair.
+cache.nixos.org, the cache stores only the prerequisite path names.
+.github/scripts/build.sh fetches those dependencies, imports local outputs
+and builds the driver. A job can reuse builds from another source pair
+only for the same profile, Nix definitions and CI scripts.
 
 Each attempt uploads build and VM logs, the guest journal, per-test
 results, source SHAs, dependency pins and a Nix closure manifest. Log
 artifacts are retained for 14 days. Runs are public. GitHub may require
 sign-in to view logs or download artifacts.
 
-Lint runs on pushes and PRs with pinned gitlint and Linux checkpatch. It
-checks every commit message, including merges, and the complete branch
-diff, including changes introduced by merges. actionlint and regression
-tests for the CI result checker also run.
+Lint runs independently on pushes and PRs. Pinned gitlint and Linux
+checkpatch check every commit, including merges, and the complete branch
+diff. The job also runs actionlint, ShellCheck and the CI helper tests.
 
 Local use
 ---------
@@ -127,9 +130,9 @@ builds include uncommitted changes.
 Maintaining CI
 --------------
 
-Keep the Nix definitions, helpers, reusable test workflow, and this document
-identical in both repositories. ci.yml differs in its primary repository,
-companion input, and schedule. Updating kernels.json updates the baseline
+Keep the Nix definitions, scripts and this document identical in both
+repositories. ci.yml differs in its primary repository, companion input,
+checkouts and schedule. Updating kernels.json updates the baseline
 matrix automatically; check required kernel capabilities when adding a
 release.
 

@@ -4,6 +4,11 @@ import json
 from pathlib import Path
 
 
+def profile_id(*, suite, arch, cc, libc, sanitizers, series):
+    suffix = '-asan-ubsan' if sanitizers else ''
+    return f'{suite}-{arch}-{cc}-{libc}{suffix}-linux-{series}'
+
+
 def matrix():
     pins = json.loads((Path(__file__).parent.parent /
                        'nix/kernels.json').read_text())
@@ -20,7 +25,11 @@ def matrix():
             suites.append('integration')
         for series in kernels:
             for suite in suites:
-                rows.append(dict(profile, series=series, suite=suite))
+                row = dict(profile, series=series, suite=suite)
+                row['id'] = profile_id(**row)
+                rows.append(row)
+    if len({row['id'] for row in rows}) != len(rows):
+        raise ValueError('Duplicate CI profile ID')
     return {'include': rows}
 
 
