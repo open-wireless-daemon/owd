@@ -234,24 +234,29 @@ class Test(unittest.TestCase):
         statement = []
         token = ''
         for line in lines:
-            whitespace = False
             quote = False
-            for ch in line:
-                if not quote and ch in ' \t\r\n;{}=#':
-                    if len(token):
-                        statement.append(token)
-                        token = ''
-                if not quote and ch in ';{}':
-                    if len(statement):
-                        stack[-1].append(statement)
-                        statement = []
+            chars = iter(line)
+            for ch in chars:
                 if ch == '"':
                     quote = not quote
-                elif quote or ch not in ' \t\r\n;{}#':
-                    token += ch
-                if ch == '#':
                     continue
-                elif ch == '{':
+                if quote:
+                    token += ch
+                    if ch == '\\':
+                        token += next(chars, '')
+                    continue
+                if ch == '#':
+                    break
+                if ch not in ' \t\r\n;{}=':
+                    token += ch
+                    continue
+                if token:
+                    statement.append(token)
+                    token = ''
+                if ch in ';{}' and statement:
+                    stack[-1].append(statement)
+                    statement = []
+                if ch == '{':
                     stack.append([])
                 elif ch == '}':
                     statements = stack.pop()
