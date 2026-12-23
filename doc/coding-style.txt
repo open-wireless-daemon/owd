@@ -54,9 +54,10 @@ if (a) {	// correct
 
 b = 3;
 
-The only exception to this rule applies when a variable is being allocated:
-array = g_try_new0(int, 20);
-if (array)	// Correct
+The only exception to this rule applies when a variable is assigned and then
+checked immediately:
+bss = l_queue_find(bss_list, match_bss, addr);
+if (!bss)	// Correct
 	return;
 
 
@@ -161,15 +162,16 @@ for (i = 0; i < 3; i++) {
 }
 
 
-M8: Use g_try_malloc instead of g_malloc
-========================================
-When g_malloc fails, the whole program would exit. Most of time, this is not
-the expected behavior, and you may want to use g_try_malloc instead.
+M8: Use the ELL memory allocation functions
+==========================================
+Allocate memory with l_new or l_malloc and release it with l_free. The
+allocation functions abort the program when out of memory, so do not check
+their return value for NULL.
 
 Example:
-additional = g_try_malloc(len - 1);  // correct
-if (additional == NULL)
-	return FALSE;
+array = l_new(int, 20);  // correct
+
+array = calloc(20, sizeof(int));  // wrong
 
 
 M9: Follow the order of include header elements
@@ -246,7 +248,7 @@ default:  // wrong
 	break;
 }
 
-However if the enum comes from an external header file outside ofono
+However if the enum comes from an external header file outside iwd
 we cannot make any assumption of how the enum is defined and this
 rule might not apply.
 
@@ -258,13 +260,13 @@ with "!" operator rather than explicitly compare to NULL.
 
 Example:
 1)
-array = g_try_new0(int, 20);
-if (!array)	// Correct
+bss = l_queue_find(bss_list, match_bss, addr);
+if (!bss)	// Correct
 	return;
 
 2)
-array = g_try_new0(int, 20);
-if (array == NULL)	// Wrong
+bss = l_queue_find(bss_list, match_bss, addr);
+if (bss == NULL)	// Wrong
 	return;
 
 
