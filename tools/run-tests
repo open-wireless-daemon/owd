@@ -350,10 +350,6 @@ class TestContext(Namespace):
 		self.radios = [Radio(name, self) for name in phys]
 
 	def start_radios(self):
-		reg_domain = self.hw_config['SETUP'].get('reg_domain', None)
-		if reg_domain:
-			Process(['iw', 'reg', 'set', reg_domain]).wait()
-
 		if self.args.hw:
 			self.discover_radios()
 		else:
@@ -1006,6 +1002,19 @@ def kernel_log(args):
 			stack.callback(proc.terminate)
 		yield
 
+def set_reg_domain():
+	# The regulatory domain is shared across network namespaces. Wait for
+	# cfg80211 to apply the request before any worker creates radios.
+	subprocess.check_call(['iw', 'reg', 'set', 'US'])
+	deadline = time.monotonic() + 5
+	while time.monotonic() < deadline:
+		reg = subprocess.check_output(['iw', 'reg', 'get'], text=True)
+		if re.match(r'(global\n)?country US:', reg):
+			return
+		time.sleep(0.1)
+
+	raise TimeoutError("Timed out waiting for US regulatory domain")
+
 def run_auto_tests(ctx, args):
 	if args.monitor and not args.log and os.path.isfile(args.monitor):
 		os.truncate(args.monitor, 0)
@@ -1038,6 +1047,9 @@ def run_auto_tests(ctx, args):
 		for module, methods in modules.items():
 			name = os.path.join(suite, module)
 			tasks.append((test, name, methods))
+
+	if tasks and not args.hw:
+		set_reg_domain()
 
 	run_workers(ctx, tasks)
 	for _, name, methods in tasks:
