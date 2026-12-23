@@ -144,11 +144,16 @@ By default, the automated test configuration directories reside in
 			/test2
 			...
 
-The test runner executes one Python module at a time. Each module gets
-its own D-Bus, temporary files, hostname and IPC namespace. Simulated
-radios also use a separate network namespace. With --hw, the adapters
-stay in the guest's network namespace. Test methods in the same module
-share these resources.
+The runner executes one Python module per guest CPU in parallel. Use
+-j N to set the number of workers or -j 1 to run tests serially. Tests
+using physical adapters (--hw) or a shared iwmon capture (--monitor)
+run serially.
+
+Each module gets its own D-Bus, temporary files, hostname and IPC
+namespace. Simulated radios also use a separate network namespace.
+Methods within a module share these resources and run in sequence.
+With --log, each module writes to a separate directory, e.g.
+testOWE.connection_test.
 
 Each test method has 600 seconds to run, including setUp and tearDown.
 To set a different limit, import timeout from utils and decorate the

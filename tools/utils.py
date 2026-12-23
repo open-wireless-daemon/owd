@@ -30,23 +30,15 @@ def _raise_error(error):
 	raise error
 
 @contextmanager
-def process_scope(name):
-	# Children inherit our cgroup at fork, even if they later daemonize.
+def cgroup(name):
 	entries = Path('/proc/self/cgroup').read_text().splitlines()
 	path = next(line[3:] for line in entries if line.startswith('0::'))
 	parent = Path('/sys/fs/cgroup' + path)
 	group = parent / name
 	group.mkdir()
-	previous = Process.cleanup_stack
 	try:
-		(group / 'cgroup.procs').write_text('0')
-		with ExitStack() as stack:
-			Process.cleanup_stack = stack
-			yield
+		yield group
 	finally:
-		Process.cleanup_stack = previous
-		(parent / 'cgroup.procs').write_text('0')
-
 		# A crashed worker may leave nested groups and untracked children.
 		# Older kernels lack cgroup.kill. Never reuse a dirty guest.
 		kill = group / 'cgroup.kill'
@@ -61,6 +53,20 @@ def process_scope(name):
 
 		for path, _, _ in os.walk(group, topdown=False):
 			os.rmdir(path)
+
+@contextmanager
+def process_scope(name):
+	# Children inherit our cgroup at fork, even if they later daemonize.
+	with cgroup(name) as group:
+		previous = Process.cleanup_stack
+		(group / 'cgroup.procs').write_text('0')
+		try:
+			with ExitStack() as stack:
+				Process.cleanup_stack = stack
+				yield
+		finally:
+			Process.cleanup_stack = previous
+			(group.parent / 'cgroup.procs').write_text('0')
 
 class Process(subprocess.Popen):
 	processes = set()
@@ -77,7 +83,7 @@ class Process(subprocess.Popen):
 		self.killed = False
 		self.namespace = namespace
 
-		logfile = args[0]
+		logfile = os.path.basename(args[0])
 
 		if not shutil.which(args[0]):
 			raise Exception("%s is not found on system" % args[0])
@@ -93,17 +99,8 @@ class Process(subprocess.Popen):
 			self._append_outfile(outfile)
 
 		if self.testargs.log:
-			testdir = os.getcwd()
-
-			# Special case any processes started prior to a test
-			# (i.e. from testhome). Put these in the root log directory
-			if testdir == self.testargs.testhome:
-				testdir = '.'
-			else:
-				testdir = os.path.basename(testdir)
-
-			logfile = '%s/%s/%s' % (self.testargs.log, testdir, logfile)
-			self._append_outfile(logfile)
+			path = os.path.join(self.testargs.log, logfile)
+			self._append_outfile(path)
 
 		super().__init__(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 					env=env, cwd=os.getcwd())
@@ -177,7 +174,7 @@ class Process(subprocess.Popen):
 			sys.__stdout__.flush()
 
 	@classmethod
-	def write_separators(cls, test, sep):
+	def write_separators(cls, sep):
 		#
 		# There are either log running processes (cls.processes) or
 		# processes that have terminated already but a log file exists
@@ -192,12 +189,12 @@ class Process(subprocess.Popen):
 			nowrite.append(proc.args[0])
 
 		if cls.testargs.log:
-			logfiles = os.listdir('%s/%s' % (cls.testargs.log, test))
+			logfiles = os.listdir(cls.testargs.log)
 
 			extra = list(set(logfiles) - set(nowrite))
 
 			for log in extra:
-				logfile = '%s/%s/%s' % (cls.testargs.log, test, log)
+				logfile = os.path.join(cls.testargs.log, log)
 				with open(logfile, 'a') as f:
 					f.write(sep)
 				f.close()

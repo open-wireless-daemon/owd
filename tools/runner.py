@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 
-from argparse import ArgumentParser, Namespace, SUPPRESS
+from argparse import ArgumentParser, ArgumentTypeError, Namespace, SUPPRESS
 from configparser import ConfigParser
 from collections import namedtuple
 from shutil import copy, copytree, which, rmtree
@@ -73,14 +73,27 @@ def mount(source, target, fs, flags, options=''):
 		errno = ctypes.get_errno()
 		raise Exception("Could not mount %s (%d)" % (target, errno))
 
+def job_count(value):
+	jobs = int(value)
+	if jobs < 1:
+		raise ArgumentTypeError('job count must be positive')
+
+	return jobs
+
 #
 # Custom argparse.Namespace class to stringify arguments in a way that can be
 # directly passed to the test environment as kernel arguments. This also removes
 # any None, False, or [] arguments.
 #
 class RunnerNamespace(Namespace):
-	def __init__(self, *args, **kwargs):
-		super().__init__(*args, **kwargs)
+	def worker_count(self, cpus):
+		if self.hw or self.start or self.unit_tests is not None:
+			return 1
+
+		if self.monitor and not self.log:
+			return 1
+
+		return self.jobs or cpus
 
 	def to_cmd(self):
 		ret = ''
@@ -122,6 +135,8 @@ class RunnerCoreArgParse(ArgumentParser):
 		self.add_argument('--monitor', '-m',
 				type=os.path.abspath,
 				help='Enables iwmon output to file')
+		self.add_argument('--jobs', '-j', type=job_count,
+				help='Number of parallel autotest modules')
 		self.add_argument('--sub-tests', '-S',
 				metavar='<subtests>',
 				type=str, help='List of subtests to run',
@@ -419,7 +434,8 @@ class QemuRunner(RunnerAbstract):
 
 		usb_adapters = None
 		pci_adapters = None
-		ram = 256
+		cpus = 2
+		ram = 256 * args.worker_count(cpus)
 
 		super().__init__(args)
 
@@ -467,7 +483,7 @@ class QemuRunner(RunnerAbstract):
 			'-device', 'pci-serial,chardev=chardev-serial0',
 			'-device', 'virtio-rng-pci',
 			'-kernel', args.kernel,
-			'-smp', '2',
+			'-smp', str(cpus),
 			'-append',
 			'console=ttyS0,115200n8 earlyprintk=serial \
 				rootfstype=9p root=/dev/root \
@@ -594,10 +610,9 @@ class UmlRunner(RunnerAbstract):
 
 		kern_log = "ignore_loglevel" if "kernel" in args.verbose else "quiet"
 
+		ram = 256 * args.worker_count(1)
 		if self.args.valgrind:
-			ram = 512
-		else:
-			ram = 256
+			ram *= 2
 
 		cmd = [args.kernel, 'rootfstype=hostfs', 'ro', f'mem={ram}M', 'mac80211_hwsim.radios=0',
 				'time-travel=inf-cpu', 'eth0=mcast', 'eth1=mcast',

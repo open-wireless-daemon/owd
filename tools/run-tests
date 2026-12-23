@@ -16,12 +16,13 @@ from configparser import ConfigParser
 from prettytable import PrettyTable
 from termcolor import colored
 from glob import glob
-from collections import namedtuple
+from collections import deque, namedtuple
 from multiprocessing.connection import wait
+from tempfile import TemporaryFile
 import dbus.mainloop.glib
 
 from runner import Runner
-from utils import Process, Namespace, BarChart, process_scope
+from utils import Process, Namespace, BarChart, cgroup, process_scope
 
 config = None
 intf_id = 0
@@ -633,8 +634,7 @@ class TestResult(unittest.TextTestResult):
 		limit = getattr(method, '_test_timeout', None)
 		config.ctx.progress.send((test.id(), limit))
 		super().startTest(test)
-		Process.write_separators(os.path.basename(os.getcwd()),
-						"\n====== %s ======\n\n" % test.id())
+		Process.write_separators("\n====== %s ======\n\n" % test.id())
 		self.cleanup = ExitStack()
 		self.cleanup.enter_context(process_scope('case'))
 
@@ -793,50 +793,16 @@ def print_results(results):
 
 	return total_fail == 0
 
-def wait_for_worker(name, worker, progress, timeout):
-	# Keep the timer in the parent in case the worker blocks in C.
-	# Use the default during module and class setup and teardown.
-	start = time.monotonic()
-	test = result = None
-	limit = timeout
-	while True:
-		ready = wait([progress, worker.sentinel], limit)
-		if progress not in ready:
-			if worker.sentinel in ready:
-				worker.join()
-			break
+def run_module(ctx, test, module, methods, group, progress, output):
+	(group / 'cgroup.procs').write_text('0')
+	if output:
+		os.dup2(output.fileno(), 1)
+		os.dup2(output.fileno(), 2)
 
-		message = progress.recv()
-		if isinstance(message, SimpleResult):
-			result = message
-			worker.join(timeout)
-			break
+	if ctx.args.log:
+		name = os.path.basename(test) + '.' + module
+		Process.testargs.log = os.path.join(ctx.args.log, name)
 
-		test, override = message
-		limit = override or timeout
-
-	if worker.is_alive():
-		dbg("%s: timed out after %ds" % (test or name, limit))
-		worker.kill()
-		worker.join(5)
-		if worker.is_alive():
-			raise RuntimeError("Unable to stop %s" % name)
-
-		return SimpleResult(0, 0, 0, 0, time.monotonic() - start, 1)
-
-	if worker.exitcode < 0:
-		reason = "killed by signal %d" % -worker.exitcode
-	elif worker.exitcode:
-		reason = "exited with status %d" % worker.exitcode
-	elif result is not None:
-		return result
-	else:
-		reason = "exited without a result"
-
-	dbg("\n%s: worker %s" % (name, reason))
-	return SimpleResult(0, 0, 1, 0, 0)
-
-def run_module(ctx, test, module, methods, progress):
 	ctx.progress = progress
 	runner.prepare_autotest(test)
 	config.hwsim = importlib.import_module('hwsim')
@@ -860,26 +826,127 @@ def run_module(ctx, test, module, methods, progress):
 
 	progress.send(result)
 
-def run_worker(ctx, test, module, methods):
-	name = os.path.basename(test) + '/' + module
-	dbg("\nStarting %s" % colored(name, "white", attrs=['bold']))
-	mp = multiprocessing.get_context('fork')
-	reader, writer = mp.Pipe(duplex=False)
-	worker = mp.Process(target=run_module,
-				args=(ctx, test, module, methods, writer))
-	with reader, writer, process_scope('worker'):
-		worker.start()
-		return wait_for_worker(name, worker, reader, ctx.args.timeout)
+class Worker:
+	def __init__(self, ctx, test, module, methods, parallel):
+		self.suite = os.path.basename(test)
+		self.name = self.suite + '/' + module
+		self.test = self.result = None
+		self.timeout = self.limit = ctx.args.timeout
+		dbg("Starting %s" % colored(self.name, "white", attrs=['bold']))
+
+		mp = multiprocessing.get_context('fork')
+		with ExitStack() as stack:
+			reader, writer = mp.Pipe(duplex=False)
+			self.progress = stack.enter_context(reader)
+			stack.enter_context(writer)
+			output = None
+			if parallel:
+				output = stack.enter_context(TemporaryFile(
+						mode='w+', errors='replace'))
+				stack.callback(self.show_output, output)
+
+			group_name = 'worker-%d' % reader.fileno()
+			group = stack.enter_context(cgroup(group_name))
+			args = (ctx, test, module, methods, group, writer,
+								output)
+			self.process = mp.Process(target=run_module, args=args)
+			self.start = time.monotonic()
+			self.deadline = self.start + self.limit
+			self.process.start()
+			stack.callback(self.stop)
+			self.stack = stack.pop_all()
+
+	def show_output(self, output):
+		dbg("\n%s" % self.name)
+		output.seek(0)
+		shutil.copyfileobj(output, sys.__stdout__)
+		dbg()
+
+	def stop(self):
+		if self.process.is_alive():
+			self.process.kill()
+			self.process.join(5)
+			if self.process.is_alive():
+				raise RuntimeError("Unable to stop " +
+								self.name)
+
+		self.process.close()
+
+	def poll(self, ready, now):
+		# Drain progress before checking for exit. A worker may have
+		# sent its result and exited before we were scheduled.
+		if self.progress in ready:
+			message = self.progress.recv()
+			if isinstance(message, SimpleResult):
+				self.result = message
+			else:
+				self.test, override = message
+				self.limit = override or self.timeout
+
+			self.deadline = now + self.limit
+			return None
+
+		if self.process.sentinel in ready:
+			self.process.join()
+			code = self.process.exitcode
+			if not code and self.result is not None:
+				return self.result
+
+			if code < 0:
+				reason = "killed by signal %d" % -code
+			elif code:
+				reason = "exited with status %d" % code
+			else:
+				reason = "exited without a result"
+
+			dbg("%s: worker %s" % (self.name, reason))
+			return SimpleResult(0, 0, 1, 0, 0)
+
+		if now < self.deadline:
+			return None
+
+		dbg("%s: timed out after %ds" % (self.test or self.name,
+								self.limit))
+		return SimpleResult(0, 0, 0, 0, now - self.start, 1)
+
+def run_workers(ctx, pending, jobs):
+	active = []
+	with ExitStack() as stack:
+		while pending or active:
+			while pending and len(active) < jobs:
+				task = pending.popleft()
+				worker = Worker(ctx, *task, jobs > 1)
+				stack.callback(worker.stack.close)
+				active.append(worker)
+
+			sources = [fd for w in active for fd in
+					(w.progress, w.process.sentinel)]
+			deadline = min(w.deadline for w in active)
+			remaining = max(0, deadline - time.monotonic())
+			ready = wait(sources, remaining)
+			now = time.monotonic()
+			for worker in active.copy():
+				result = worker.poll(ready, now)
+				if result is None:
+					continue
+
+				worker.stack.close()
+				active.remove(worker)
+				yield worker.suite, result
 
 def run_auto_tests(ctx, args):
-	# Each module starts its own iwmon, appending to the same file.
+	jobs = args.worker_count(len(os.sched_getaffinity(0)))
+
 	if args.monitor and not args.log and os.path.isfile(args.monitor):
 		os.truncate(args.monitor, 0)
 
-	for test in build_test_list(args):
+	pending = deque()
+	results = {}
+	for test in dict.fromkeys(build_test_list(args)):
 		name = os.path.basename(test)
 		# Only publish success once all workers have exited.
 		ctx.results[name] = SimpleResult(0, 0, 1, 0, 0)
+		results[name] = []
 		try:
 			files = sorted(os.listdir(test))
 		except OSError as e:
@@ -887,22 +954,25 @@ def run_auto_tests(ctx, args):
 			continue
 
 		modules = select_tests(files, args.sub_tests)
-		results = []
 		for module, methods in modules.items():
-			results.append(run_worker(ctx, test, module, methods))
+			pending.append((test, module, methods))
 
-			# Reap adopted children when running as init.
-			if os.getpid() == 1:
-				with suppress(ChildProcessError):
-					while os.waitpid(-1, os.WNOHANG)[0]:
-						pass
+	for name, result in run_workers(ctx, pending, jobs):
+		results[name].append(result)
 
+	# Reap adopted children only after joining all module workers.
+	if os.getpid() == 1:
+		with suppress(ChildProcessError):
+			while os.waitpid(-1, os.WNOHANG)[0]:
+				pass
+
+	for name, modules in results.items():
 		if not any(r.passed or r.failures or r.errors or r.skipped
-						or r.timeouts for r in results):
+						or r.timeouts for r in modules):
 			dbg("%s: no matching tests" % name)
 			continue
 
-		ctx.results[name] = SimpleResult(*map(sum, zip(*results)))
+		ctx.results[name] = SimpleResult(*map(sum, zip(*modules)))
 
 def run_unit_tests(ctx, args):
 	os.chdir(args.testhome + '/unit')
