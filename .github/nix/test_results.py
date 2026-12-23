@@ -1,5 +1,6 @@
 """Regression checks for false-green cases in the test runners."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -26,10 +27,17 @@ class Results(unittest.TestCase):
             (self.path / 'unit/test-example.trs').write_text(results)
         return runner.check_unit(self.path)
 
-    def integration(self, console, results='test-example:PASS\n'):
-        (self.path / 'results.txt').write_text(results)
+    def module(self, name='testA/one', status='pass'):
+        test = {'name': name + '.Test.test_one', 'status': status,
+                'details': []}
+        return {'name': name, 'status': 'pass', 'tests': [test],
+                'fixtures': [], 'duration': 1.0, 'complete': True, 'discovered': 1}
+
+    def integration(self, *modules, console='', kernel='6.12.1', name='testA/one'):
+        data = {'version': 1, 'modules': modules}
+        (self.path / 'results.json').write_text(json.dumps(data))
         (self.path / 'console.log').write_text(console)
-        return runner.check_integration(self.path, ['test-example'])
+        return runner.check_integration(self.path, [name], kernel)
 
     def test_unit_pass(self):
         results = (':global-test-result: PASS\n:recheck: no\n'
@@ -60,9 +68,81 @@ class Results(unittest.TestCase):
             with self.subTest(results=results):
                 self.assertTrue(self.unit(results, '1..1\nok 1 - example\n'))
 
-    def test_integration_pass(self):
-        self.assertEqual(self.integration('| test-example | 2 | 0 | 0 | 1 |'),
+    def test_integration_modules(self):
+        for name in ('testA', 'testB'):
+            directory = self.path / name
+            directory.mkdir()
+            for file in ('test_one.py', 'other_test.py', 'helper.py'):
+                (directory / file).touch()
+
+        expected = runner.integration_modules(self.path)
+        self.assertCountEqual(expected, ['testA/test_one', 'testA/other_test',
+                                         'testB/test_one', 'testB/other_test'])
+
+    def test_same_module_basename(self):
+        names = ['testA/one', 'testB/one']
+        modules = [self.module(name) for name in names]
+        report = self.path / 'results.json'
+        for status in ('pass', 'fail'):
+            modules[0]['tests'][0]['status'] = status
+            report.write_text(json.dumps({'version': 1, 'modules': modules}))
+            errors = runner.check_report(report, names, '6.12.1')
+            if status == 'pass':
+                self.assertEqual(errors, [])
+            else:
+                self.assertEqual(errors, ['testA/one.Test.test_one: fail'])
+
+    def test_integration_pass_without_console_table(self):
+        self.assertEqual(self.integration(self.module()), [])
+        self.assertEqual(self.integration(self.module(), console='| changed |'),
                          [])
+
+    def test_missing_or_invalid_results(self):
+        (self.path / 'console.log').write_text('| testA/one | 1 | 0 | 0 | 1 |')
+        for text in (None, '', '{', 'null', '{}', '[1]', '{"version":2}',
+                     '{"version":1,"modules":[null]}'):
+            with self.subTest(text=text):
+                if text is not None:
+                    (self.path / 'results.json').write_text(text)
+                self.assertTrue(runner.check_integration(
+                    self.path, ['testA/one']))
+
+    def test_incomplete_or_duplicate_modules(self):
+        mod = self.module()
+        self.assertTrue(self.integration())
+        self.assertTrue(self.integration(mod, mod))
+        self.assertTrue(self.integration(self.module('testB/one')))
+        for field in ('complete', 'discovered'):
+            self.assertTrue(self.integration({k: v for k, v in mod.items()
+                                              if k != field}))
+        for change in (dict(complete=False), dict(complete=1),
+                       dict(discovered=2), dict(discovered=True)):
+            self.assertTrue(self.integration(dict(mod, **change)))
+        self.assertTrue(self.integration(dict(mod, tests=[])))
+        self.assertTrue(self.integration(dict(mod, tests=mod['tests'] * 2)))
+        self.assertTrue(self.integration(dict(mod, tests=[{}])))
+        self.assertTrue(self.integration(dict(mod, status='not_run')))
+        self.assertTrue(self.integration(dict(mod, status='fail')))
+        self.assertTrue(self.integration(dict(mod, fixtures=[
+            {'name': 'iwd', 'status': 'error', 'details': ['signal 9']}])))
+        for status in ('timeout', 'error', 'not_run', 'fail', 'skip',
+                       'expected_failure', 'unexpected_success', 'unknown'):
+            with self.subTest(status=status):
+                self.assertTrue(self.integration(self.module(status=status)))
+
+    def test_capability_skip(self):
+        name = 'testPSK-roam/chan_switch_test'
+        mod = self.module(name, 'skip')
+        case = mod['tests'][0]
+        case['name'] = name + '.Test.test_channel_switch_during_roam'
+        case['details'] = ['Channel switch during roam requires Linux 6.8']
+        for kernel in ('6.1.0', '6.6.164'):
+            self.assertEqual(self.integration(mod, kernel=kernel, name=name), [])
+        for kernel in ('6.8.0', '7.3', 'invalid'):
+            self.assertTrue(self.integration(mod, kernel=kernel, name=name))
+        for field, value in [('details', ['missing iwd']), ('name', name + '.x')]:
+            bad = dict(mod, tests=[dict(case, **{field: value})])
+            self.assertTrue(self.integration(bad, kernel='6.6', name=name))
 
     def test_crash_only_in_daemon_log(self):
         directory = self.path / 'processes/test-example'
@@ -71,28 +151,12 @@ class Results(unittest.TestCase):
                        '++++++++ backtrace ++++++++']:
             with self.subTest(marker=marker):
                 (directory / 'iwd').write_text('04:21:44.423555: ' + marker)
-                errors = self.integration('| test-example | 2 | 0 | 0 | 1 |')
+                errors = self.integration(self.module())
                 self.assertTrue(any('IWD crash' in error for error in errors))
 
-    def test_uncaught_setup_exception_with_other_passing_cases(self):
-        self.assertTrue(self.integration('Example threw an uncaught exception'
-                                         '\n| test-example | 2 | 0 | 0 | 1 |'))
-
-    def test_empty_or_skipped_suite(self):
-        for row in ['0 | 0 | 0', '1 | 0 | 1']:
-            with self.subTest(row=row):
-                self.assertTrue(self.integration(
-                    f'| test-example | {row} | 1 |'))
-
-    def test_incomplete_or_duplicate_suites(self):
-        self.assertTrue(self.integration(''))
-        row = '| test-example | 1 | 0 | 0 | 1 |\n'
-        self.assertTrue(self.integration(row * 2))
-        self.assertTrue(self.integration(row, results=''))
-
-    def test_timeout_misreported_as_pass(self):
+    def test_uncaught_callback(self):
         self.assertTrue(self.integration(
-            '| test-example | Timed out | Timed out | 0 | 1000 |'))
+            self.module(), console='Traceback (most recent call last):'))
 
 
 if __name__ == '__main__':

@@ -4,11 +4,12 @@ import os
 import shutil
 import sys
 import subprocess
-import atexit
+import traceback
 import time
 import unittest
 import importlib
-from contextlib import ExitStack, suppress
+import json
+from contextlib import contextmanager, ExitStack, suppress
 import multiprocessing
 import re
 
@@ -16,12 +17,15 @@ from configparser import ConfigParser
 from prettytable import PrettyTable
 from termcolor import colored
 from glob import glob
-from collections import deque, namedtuple
+from fnmatch import fnmatchcase
+from collections import deque
 from multiprocessing.connection import wait
-from tempfile import TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import dbus.mainloop.glib
 
-from runner import Runner
+from runner import Runner, test_path, unit_workdir
+from runner_results import ModuleResult, ReportingResult, ResultWriter, outcome
+from runner_results import module_output
 from utils import Process, Namespace, BarChart, cgroup, process_scope
 
 config = None
@@ -35,29 +39,17 @@ def dbg(*s, **kwargs):
 	'''
 	print(*s, **kwargs, file=sys.__stdout__)
 
-def write_results(file, results):
-	with open(file, 'w') as f:
-		for test, r in results.items():
-			if r.failures or r.errors or r.timeouts:
-				f.write('%s:FAIL\n' % test)
-			else:
-				f.write('%s:PASS\n' % test)
+def write_results(args, results):
+	with open(args.result, 'w') as f:
+		if args.result_format == 'json':
+			modules = [r.report() for r in results.values()]
+			json.dump(dict(version=1, modules=modules), f, indent=2)
+			f.write('\n')
+			return
 
-def exit_vm():
-	if config:
-		for p in Process.processes.copy():
-			print("Process %s still running!" % p.args[0])
-			p.kill()
-
-		if config.ctx and config.ctx.results:
-			success = print_results(config.ctx.results)
-
-			if config.ctx.args.result:
-				write_results(config.ctx.args.result, config.ctx.results)
-
-	os.sync()
-
-	runner.stop()
+		for name, result in results.items():
+			status = 'PASS' if result.successful() else 'FAIL'
+			f.write('%s:%s\n' % (name, status))
 
 class Interface:
 	def __init__(self, name, config, ns):
@@ -68,7 +60,8 @@ class Interface:
 
 	def remove(self):
 		self.set_interface_state('down')
-		Process(['iw', 'dev', self.name, 'del'], namespace=self.ns.name).wait()
+		Process(['iw', 'dev', self.name, 'del'],
+					namespace=self.ns.name, check=True)
 
 	def set_interface_state(self, state):
 		Process(['ip', 'link', 'set', self.name, state], namespace=self.ns.name).wait()
@@ -220,7 +213,7 @@ class Hostapd:
 		if Process.is_verbose('hostapd'):
 			args.append('-d')
 
-		self.process = Process(args, namespace=ns.name)
+		self.process = ns.start_service(args)
 
 		self.process.wait_for_socket(self.global_ctrl_iface, 30)
 
@@ -282,14 +275,23 @@ class TestContext(Namespace):
 		self._last_mem_available = 0
 		self._mem_chart = BarChart()
 
+	def emit(self, event, data=None):
+		self.progress.emit(event, data)
+
+	def service_exit(self, name, code):
+		reason = 'signal %d' % -code if code < 0 else 'status %d' % code
+		message = "%s exited unexpectedly (%s)" % (name, reason)
+		dbg(message)
+		self.emit('fixture', outcome(name, 'error', message))
+
 	def start_dbus_monitor(self):
 		if not Process.is_verbose('dbus-monitor'):
 			return
 
-		self.start_process(['dbus-monitor', '--address', self.dbus_address])
+		self.start_service(['dbus-monitor', '--address', self.dbus_address])
 
 	def start_haveged(self):
-		self.start_process(['haveged', '-F'])
+		self.start_service(['haveged', '-F'])
 
 	def create_radios(self):
 		setup = self.hw_config['SETUP']
@@ -300,7 +302,7 @@ class TestContext(Namespace):
 			# register hwsim as medium
 			args.extend(['--no-register'])
 
-		proc = self.start_process(args)
+		proc = self.start_service(args)
 		proc.wait_for_service(self, 'net.connman.hwsim', 20)
 
 		# Wiphy names are global across network namespaces. Keep the
@@ -466,7 +468,7 @@ class TestContext(Namespace):
 
 		phonesim_args = ['phonesim', '-p', '12345', '/usr/share/phonesim/default.xml']
 
-		self.start_process(phonesim_args)
+		self.start_service(phonesim_args)
 
 		#
 		# TODO:
@@ -479,7 +481,7 @@ class TestContext(Namespace):
 		if Process.is_verbose('ofonod'):
 			ofono_args.append('-d')
 
-		self.start_process(ofono_args)
+		self.start_service(ofono_args)
 
 		print("Ofono started")
 
@@ -552,33 +554,6 @@ class TestContext(Namespace):
 
 		return ret
 
-def build_unit_list(args):
-	'''
-		Build list of unit tests based on passed arguments. This first
-		checks for literal names provided in the arguments, then if
-		no matches were found, checks for a glob match.
-	'''
-	tests = []
-	test_root = args.testhome + '/unit'
-
-	for unit in args.unit_tests.split(','):
-		path = '%s/%s' % (test_root, unit)
-		if os.access(unit, os.X_OK):
-			tests.append(unit)
-		elif os.access(path, os.X_OK):
-			tests.append(path)
-		else:
-			# Full list or glob, first build up valid list of tests
-			matches = glob(path)
-			if matches == []:
-				raise Exception("Could not find test %s" % unit)
-
-			matches = [exe for exe in matches if os.access(exe, os.X_OK)]
-
-			tests.extend(matches)
-
-	return sorted(tests)
-
 def build_test_list(args):
 	'''
 		Build list of auto test directories based on passed arguments.
@@ -625,52 +600,69 @@ def build_test_list(args):
 
 	return sorted(tests)
 
-SimpleResult = namedtuple('SimpleResult',
-		'passed failures errors skipped time timeouts', defaults=(0,))
+class TestSuite(unittest.TestSuite):
+	def _handleClassSetUp(self, test, result):
+		# Enter before setUpClass, but after setUpModule. unittest runs
+		# class cleanups even if setUpClass fails.
+		cls = type(test)
+		if cls is not result._previousTestClass and \
+				not result._moduleSetUpFailed and \
+				not getattr(cls, '__unittest_skip__', False):
+			cleanup = ExitStack()
+			cleanup.enter_context(process_scope('class'))
+			cls.addClassCleanup(cleanup.close)
 
-class TestResult(unittest.TextTestResult):
+		super()._handleClassSetUp(test, result)
+		# A SkipTest in setUpModule or setUpClass bypasses startTest.
+		if result.fixture_skip is not None and (result._moduleSetUpFailed
+					or getattr(cls, '_classSetupFailed', False)):
+			result.emit('finish', outcome(result.getDescription(test),
+						'skip', result.fixture_skip))
+
+class TestResult(ReportingResult):
+	def emit(self, event, data):
+		config.ctx.emit(event, data)
+
+	def getDescription(self, test):
+		return config.ctx.suite + '/' + test.id()
+
 	def startTest(self, test):
 		method = getattr(test, test._testMethodName)
 		limit = getattr(method, '_test_timeout', None)
-		config.ctx.progress.send((test.id(), limit))
+		name = self.getDescription(test)
+		self.emit('start', (name, limit))
 		super().startTest(test)
-		Process.write_separators("\n====== %s ======\n\n" % test.id())
+		Process.write_separators("\n====== %s ======\n\n" % name)
 		self.cleanup = ExitStack()
 		self.cleanup.enter_context(process_scope('case'))
+		test.addCleanup(self.cleanup.close)
 
 	def stopTest(self, test):
+		# Decorator skips bypass unittest's cleanup stack.
 		self.cleanup.close()
 		super().stopTest(test)
-		config.ctx.progress.send((None, None))
+
+def test_ids(suite):
+	for test in suite:
+		if isinstance(test, unittest.TestSuite):
+			yield from test_ids(test)
+		else:
+			yield test.id()
 
 def start_test(name, methods):
 	sys.path.insert(1, os.getcwd())
-	start = time.monotonic()
 	runner = unittest.TextTestRunner(stream=sys.__stdout__, verbosity=2,
 						resultclass=TestResult)
 	module = importlib.import_module(name)
 	loader = unittest.TestLoader()
-	if methods and '' not in methods:
-		loader.testNamePatterns = ['*.' + m for m in methods]
+	loader.suiteClass = TestSuite
+	if methods:
+		loader.testNamePatterns = list(methods.values())
 
-	run = failures = errors = skipped = 0
-	# Run the class fixtures once around the selected methods.
-	for tests in loader.loadTestsFromModule(module):
-		if not tests.countTestCases():
-			continue
-
-		with process_scope('class'):
-			result = runner.run(tests)
-
-		run += result.testsRun
-		failures += len(result.failures)
-		failures += len(result.unexpectedSuccesses)
-		errors += len(result.errors)
-		skipped += len(result.skipped)
-
-	passed = max(0, run - failures - errors - skipped)
-	return SimpleResult(passed, failures, errors, skipped,
-						time.monotonic() - start)
+	suite = loader.loadTestsFromModule(module)
+	names = [config.ctx.suite + '/' + test for test in test_ids(suite)]
+	config.ctx.emit('discover', names)
+	runner.run(suite)
 
 def select_tests(files, selectors):
 	# -S accepts a module or module.method.
@@ -680,10 +672,11 @@ def select_tests(files, selectors):
 		return dict.fromkeys(modules)
 
 	tests = {}
-	for selector in selectors.split(','):
+	for selector in selectors:
 		name, _, method = selector.removesuffix('.py').partition('.')
 		if name in modules:
-			tests.setdefault(name, []).append(method)
+			pattern = '*.' + method if method else '*'
+			tests.setdefault(name, {})[selector] = pattern
 
 	return tests
 
@@ -707,16 +700,15 @@ def pre_test(ctx, test):
 		else:
 			shutil.copy(f, '/tmp')
 
-	ctx.start_process(['dmesg', '--follow-new'])
 	Process(['ip', 'link', 'set', 'lo', 'up'], check=True)
 	if not ctx.args.hw:
 		Process(['ip', 'link', 'add', 'eth0', 'type', 'veth',
 					'peer', 'name', 'eth1'], check=True)
 
 	if ctx.args.log:
-		ctx.start_process(['iwmon', '--nowiphy'])
+		ctx.start_service(['iwmon', '--nowiphy'])
 	elif ctx.args.monitor:
-		ctx.start_process(['iwmon'], outfile=ctx.args.monitor)
+		ctx.start_service(['iwmon'], outfile=ctx.args.monitor)
 
 	ctx.start_dbus()
 	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
@@ -753,114 +745,114 @@ def post_test(ctx):
 				dbg(result)
 				dbg("\n")
 
-def print_results(results):
-	table = PrettyTable(['Test', colored('Passed', 'green'), colored('Failed', 'red'), \
-				colored('Skipped', 'cyan'), colored('Time', 'yellow')])
+def result_table(results):
+	table = PrettyTable(['Test', colored('Passed', 'green'),
+			colored('Failed', 'red'), colored('Skipped', 'cyan'),
+			'Not run', 'Fixture errors', 'Time'])
+	totals = [0] * 5
+	elapsed = 0
 
-	total_pass = 0
-	total_fail = 0
-	total_skip = 0
-	total_time = 0
-
-	for test, result in results.items():
-		failed = result.failures + result.errors + result.timeouts
-		total_fail += failed
-		if result.timeouts and not result.passed:
-			failed = "Timed out"
-			passed = "Timed out"
-		elif result.time == 0:
-			failed = "Exception"
-			passed = "Exception"
+	for name, result in results.items():
+		passed, failed, skipped = result.counts()
+		pending = len(result.tests) - passed - failed - skipped
+		errors = sum(f['status'] != 'skip' for f in result.fixtures)
+		counts = [passed, failed, skipped, pending, errors]
+		totals = [a + b for a, b in zip(totals, counts)]
+		elapsed += result.duration
+		if not result.tests and not result.fixtures:
+			table.add_row([name, '', '', '', 'Not run', '', ''])
 		else:
-			passed = result.passed
-			total_pass += passed
+			table.add_row([name, *counts, '%.2f' % result.duration])
 
-		total_skip += result.skipped
+	table.add_row(['Total', *totals, '%.2f' % elapsed])
+	return str(table)
 
-		total_time += result.time
+def run_unit(ctx, name, executable):
+	os.chdir(unit_workdir('/tmp/tests', ctx.args.testhome, name))
+	Process(['ip', 'link', 'set', 'lo', 'up'], check=True)
+	ctx.emit('discover', [name])
+	ctx.emit('start', (name, None))
+	p = ctx.start_process([executable], logfile='stdout')
+	p.wait(ctx.args.timeout)
+	status = 'fail' if p.returncode else 'pass'
+	ctx.emit('finish', outcome(name, status))
+	dbg("Unit test %s %sed" % (name, status))
 
-		time = '%.2f' % result.time
-
-		table.add_row([test, colored(passed, 'green'), colored(failed, 'red'), \
-				colored(result.skipped, 'cyan'), colored(time, 'yellow')])
-
-	total_time = '%.2f' % total_time
-
-	table.add_row(['Total', colored(total_pass, 'green'), colored(total_fail, 'red'), \
-			colored(total_skip, 'cyan'), colored(total_time, 'yellow')])
-
-	dbg(table)
-
-	return total_fail == 0
-
-def run_module(ctx, test, module, methods, group, progress, output):
-	(group / 'cgroup.procs').write_text('0')
-	if output:
-		os.dup2(output.fileno(), 1)
-		os.dup2(output.fileno(), 2)
-
-	if ctx.args.log:
-		name = os.path.basename(test) + '.' + module
-		Process.testargs.log = os.path.join(ctx.args.log, name)
-
-	ctx.progress = progress
-	runner.prepare_autotest(test)
+def run_autotest(ctx, test, module, methods):
 	config.hwsim = importlib.import_module('hwsim')
 	config.hostapd = importlib.import_module('hostapd')
-
 	try:
 		with process_scope('fixtures'):
 			pre_test(ctx, test)
-			result = start_test(module, methods)
-
-			for ns in [ctx] + ctx.namespaces:
-				if ns.dbus_process.poll() is None:
-					continue
-
-				dbg("D-Bus exited unexpectedly on %s" %
-								ns.dbus_address)
-				result = result._replace(
-						errors=result.errors + 1)
+			start_test(module, methods)
 	finally:
 		post_test(ctx)
 
-	progress.send(result)
+def run_module(ctx, test, name, methods, group, progress, output):
+	(group / 'cgroup.procs').write_text('0')
+	os.dup2(output.fileno(), 1)
+	os.dup2(output.fileno(), 2)
+
+	ctx.suite, module = os.path.split(name)
+	ctx.progress = progress
+	Process.service_exit = ctx.service_exit
+	try:
+		test = runner.prepare_test(test)
+		if ctx.args.log:
+			Process.testargs.log = os.path.join(ctx.args.log,
+								test_path(name))
+
+		if ctx.args.unit_tests is None:
+			run_autotest(ctx, test, module, methods)
+		else:
+			run_unit(ctx, name, os.path.join(test, module))
+	except BaseException:
+		ctx.emit('abort', traceback.format_exc())
+		raise
+	finally:
+		sys.__stdout__.flush()
+
+	ctx.emit('done')
 
 class Worker:
-	def __init__(self, ctx, test, module, methods, parallel):
-		self.suite = os.path.basename(test)
-		self.name = self.suite + '/' + module
-		self.test = self.result = None
-		self.timeout = self.limit = ctx.args.timeout
-		dbg("Starting %s" % colored(self.name, "white", attrs=['bold']))
+	def __init__(self, ctx, test, name, methods):
+		self.name = name
+		self.report = ctx.report
+		self.done = False
+		self.count = 0
+		self.reason = None
+		self.status = 'error'
+		self.result = ctx.results[name]
+		self.limit = ctx.args.timeout
 
 		mp = multiprocessing.get_context('fork')
 		with ExitStack() as stack:
-			reader, writer = mp.Pipe(duplex=False)
-			self.progress = stack.enter_context(reader)
-			stack.enter_context(writer)
-			output = None
-			if parallel:
-				output = stack.enter_context(TemporaryFile(
-						mode='w+', errors='replace'))
-				stack.callback(self.show_output, output)
+			reader, writer = os.pipe()
+			self.progress = stack.enter_context(os.fdopen(reader, 'rb', 0))
+			control = stack.enter_context(os.fdopen(writer, 'wb', 0))
+			records = stack.enter_context(NamedTemporaryFile(
+						mode='w', dir=ctx.directory, delete=False))
+			self.path = records.name
+			stream = ResultWriter(records, control, self.limit)
+			output = stack.enter_context(NamedTemporaryFile(
+						dir=ctx.directory, delete=False))
 
-			group_name = 'worker-%d' % reader.fileno()
-			group = stack.enter_context(cgroup(group_name))
-			args = (ctx, test, module, methods, group, writer,
-								output)
+			group = stack.enter_context(cgroup('worker-%d' % reader))
+			args = (ctx, test, name, methods, group, stream, output)
 			self.process = mp.Process(target=run_module, args=args)
 			self.start = time.monotonic()
+			self.report("[%.6f] Starting %s" % (self.start, name))
+			stack.callback(self.finished, output)
 			self.deadline = self.start + self.limit
 			self.process.start()
+			control.close()
 			stack.callback(self.stop)
 			self.stack = stack.pop_all()
 
-	def show_output(self, output):
-		dbg("\n%s" % self.name)
-		output.seek(0)
-		shutil.copyfileobj(output, sys.__stdout__)
-		dbg()
+	def finished(self, output):
+		now = time.monotonic()
+		self.result.duration = now - self.start
+		self.report("[%.6f] Finished %s" % (now, self.name), output.name)
 
 	def stop(self):
 		if self.process.is_alive():
@@ -870,95 +862,118 @@ class Worker:
 				raise RuntimeError("Unable to stop " +
 								self.name)
 
-		self.process.close()
+		# A peer's cleanup may have interrupted the scheduling loop
+		# with notices still queued. The worker can no longer write.
+		try:
+			if self.progress and not self.reason:
+				while not self.poll([self.process.sentinel], time.monotonic()):
+					pass
+		finally:
+			self.process.close()
 
 	def poll(self, ready, now):
-		# Drain progress before checking for exit. A worker may have
-		# sent its result and exited before we were scheduled.
-		if self.progress in ready:
-			message = self.progress.recv()
-			if isinstance(message, SimpleResult):
-				self.result = message
-			else:
-				self.test, override = message
-				self.limit = override or self.timeout
+		# Drain notices before processing the exit, even if the worker
+		# died between the two readiness checks.
+		exited = self.process.sentinel in ready
+		if self.progress in ready or (exited and self.progress and
+						wait([self.progress], 0)):
+			notice = ResultWriter.receive(self.progress)
+			if notice:
+				when, limit, done = notice
+				if when > self.deadline:
+					return self.timed_out()
 
-			self.deadline = now + self.limit
-			return None
+				self.count += 1
+				self.done = done
+				if limit:
+					self.limit = limit
+					self.deadline = when + limit
+				return False
 
-		if self.process.sentinel in ready:
+			self.progress = None
+			if not self.done:
+				return self.failed()
+
+		if exited:
 			self.process.join()
-			code = self.process.exitcode
-			if not code and self.result is not None:
-				return self.result
+			if self.process.exitcode or not self.done:
+				return self.failed()
+			return True
 
-			if code < 0:
-				reason = "killed by signal %d" % -code
-			elif code:
-				reason = "exited with status %d" % code
-			else:
-				reason = "exited without a result"
+		if now >= self.deadline:
+			return self.timed_out()
 
-			dbg("%s: worker %s" % (self.name, reason))
-			return SimpleResult(0, 0, 1, 0, 0)
+		return False
 
-		if now < self.deadline:
-			return None
+	def failed(self):
+		code = self.process.exitcode
+		if code and code < 0:
+			self.reason = "killed by signal %d" % -code
+		elif code:
+			self.reason = "exited with status %d" % code
+		else:
+			self.reason = "exited without completion"
 
-		dbg("%s: timed out after %ds" % (self.test or self.name,
-								self.limit))
-		return SimpleResult(0, 0, 0, 0, now - self.start, 1)
+		self.report("%s: worker %s" % (self.name, self.reason))
+		return True
 
-def run_workers(ctx, pending, jobs):
+	def timed_out(self):
+		self.reason = "timed out after %ds" % self.limit
+		self.status = 'timeout'
+		self.report("%s: %s" % (self.name, self.reason))
+		return True
+
+	def close(self):
+		try:
+			self.stack.close()
+		except Exception as e:
+			self.result.abort(None, "Worker cleanup failed: %s" % e)
+			raise
+
+	def read_result(self):
+		try:
+			with open(self.path) as records:
+				self.result.read(records, self.count, self.reason,
+								self.status)
+		except Exception as e:
+			self.result.abort(None, "Cannot read worker results: %s" % e)
+
+def run_workers(ctx, tasks):
+	# Unstarted modules must still fail on early termination.
+	for _, name, _ in tasks:
+		ctx.results[name] = ModuleResult(name)
+
+	jobs = ctx.args.worker_count(len(os.sched_getaffinity(0)))
+	pending = deque(tasks)
 	active = []
-	with ExitStack() as stack:
+	# Stop all workers before reading large tracebacks, even if a worker
+	# fails to start or its cgroup cannot be removed.
+	with ExitStack() as replay, ExitStack() as stack:
+		stack.enter_context(kernel_log(ctx.args))
 		while pending or active:
 			while pending and len(active) < jobs:
 				task = pending.popleft()
-				worker = Worker(ctx, *task, jobs > 1)
-				stack.callback(worker.stack.close)
+				worker = Worker(ctx, *task)
+				replay.callback(worker.read_result)
+				stack.callback(worker.close)
 				active.append(worker)
 
 			sources = [fd for w in active for fd in
-					(w.progress, w.process.sentinel)]
+					(w.progress, w.process.sentinel) if fd is not None]
 			deadline = min(w.deadline for w in active)
 			remaining = max(0, deadline - time.monotonic())
 			ready = wait(sources, remaining)
 			now = time.monotonic()
 			for worker in active.copy():
-				result = worker.poll(ready, now)
-				if result is None:
+				if not worker.poll(ready, now):
 					continue
 
-				worker.stack.close()
+				worker.close()
 				active.remove(worker)
-				yield worker.suite, result
-
-def run_auto_tests(ctx, args):
-	jobs = args.worker_count(len(os.sched_getaffinity(0)))
-
-	if args.monitor and not args.log and os.path.isfile(args.monitor):
-		os.truncate(args.monitor, 0)
-
-	pending = deque()
-	results = {}
-	for test in dict.fromkeys(build_test_list(args)):
-		name = os.path.basename(test)
-		# Only publish success once all workers have exited.
-		ctx.results[name] = SimpleResult(0, 0, 1, 0, 0)
-		results[name] = []
-		try:
-			files = sorted(os.listdir(test))
-		except OSError as e:
-			dbg(e)
-			continue
-
-		modules = select_tests(files, args.sub_tests)
-		for module, methods in modules.items():
-			pending.append((test, module, methods))
-
-	for name, result in run_workers(ctx, pending, jobs):
-		results[name].append(result)
+				# A killed worker cannot remove passthrough interfaces.
+				if ctx.args.hw and worker.reason:
+					ctx.report("Aborting tests on shared hardware")
+					pending.clear()
 
 	# Reap adopted children only after joining all module workers.
 	if os.getpid() == 1:
@@ -966,24 +981,83 @@ def run_auto_tests(ctx, args):
 			while os.waitpid(-1, os.WNOHANG)[0]:
 				pass
 
-	for name, modules in results.items():
-		if not any(r.passed or r.failures or r.errors or r.skipped
-						or r.timeouts for r in modules):
-			dbg("%s: no matching tests" % name)
+@contextmanager
+def kernel_log(args):
+	# All network namespaces share the same kernel log. Let dmesg
+	# write it directly, since the supervisor has no GLib main loop.
+	verbose = Process.is_verbose('dmesg', log=False)
+	if not args.log and not verbose:
+		yield
+		return
+
+	with ExitStack() as stack:
+		outputs = [sys.__stdout__] if verbose else []
+		if args.log:
+			path = os.path.join(args.log, 'dmesg')
+			output = stack.enter_context(open(path, 'w'))
+			os.fchown(output.fileno(), int(os.getenv('SUDO_UID', -1)),
+						int(os.getenv('SUDO_GID', -1)))
+			outputs.append(output)
+
+		# A blocked console must not stall the log or its shutdown.
+		for output in outputs:
+			proc = stack.enter_context(subprocess.Popen(
+					['dmesg', '--follow-new'], stdout=output))
+			stack.callback(proc.terminate)
+		yield
+
+def run_auto_tests(ctx, args):
+	if args.monitor and not args.log and os.path.isfile(args.monitor):
+		os.truncate(args.monitor, 0)
+
+	tasks = []
+	selectors = [] if args.sub_tests is None else args.sub_tests.split(',')
+	unmatched = set(selectors)
+	root = os.path.realpath(os.path.join(args.testhome, 'autotests'))
+
+	def invalid(name, reason):
+		ctx.report(reason)
+		ctx.results[name] = ModuleResult(name)
+		ctx.results[name].abort(None, reason)
+
+	for test in dict.fromkeys(map(os.path.realpath, build_test_list(args))):
+		parent, suite = os.path.split(test)
+		if parent != root:
+			suite = test
+
+		try:
+			files = sorted(os.listdir(test))
+		except OSError as e:
+			invalid(suite, str(e))
 			continue
 
-		ctx.results[name] = SimpleResult(*map(sum, zip(*modules)))
+		modules = select_tests(files, selectors)
+		if not modules and not selectors:
+			invalid(suite, "%s: no matching tests" % suite)
+
+		for module, methods in modules.items():
+			name = os.path.join(suite, module)
+			tasks.append((test, name, methods))
+
+	run_workers(ctx, tasks)
+	for _, name, methods in tasks:
+		result = ctx.results[name]
+		for selector, pattern in (methods or {}).items():
+			if any(fnmatchcase(t, pattern) for t in result.tests):
+				unmatched.discard(selector)
+		if result.complete and not result.tests and not result.fixtures:
+			if selectors:
+				del ctx.results[name]
+			else:
+				invalid(name, name + ": no tests")
+
+	for selector in sorted(unmatched):
+		invalid('-S ' + selector, "No matching test for -S " + selector)
 
 def run_unit_tests(ctx, args):
-	os.chdir(args.testhome + '/unit')
-	units = build_unit_list(args)
-
-	for u in units:
-		p = ctx.start_process([u]).wait()
-		if p.returncode != 0:
-			dbg("Unit test %s failed" % os.path.basename(u))
-		else:
-			dbg("Unit test %s passed" % os.path.basename(u))
+	tasks = [(os.path.dirname(path), name, None)
+					for name, path in args.unit_paths().items()]
+	run_workers(ctx, tasks)
 
 def run_tests(args):
 	global config
@@ -999,23 +1073,46 @@ def run_tests(args):
 	config = importlib.import_module('config')
 	config.ctx = TestContext(args)
 
-	if args.unit_tests is None:
-		run_auto_tests(config.ctx, args)
-	else:
-		config.ctx.start_process(['dmesg', '--follow'])
-		run_unit_tests(config.ctx, args)
+	ctx = config.ctx
+	with TemporaryDirectory() as ctx.directory, \
+				module_output(ctx.directory) as ctx.report:
+		try:
+			if args.unit_tests is None:
+				run_auto_tests(ctx, args)
+			else:
+				run_unit_tests(ctx, args)
+		finally:
+			# Publish the report before waiting for the console.
+			if args.result:
+				write_results(args, ctx.results)
+			ctx.report(result_table(ctx.results))
+
+	return bool(ctx.results) and all(r.successful() for r in ctx.results.values())
+
+def main(args):
+	runner.prepare_environment()
+	if not args.start:
+		return run_tests(args)
+
+	ctx = TestContext(args)
+	ctx.start_dbus()
+	os.chdir(args.testhome)
+	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
+	return subprocess.run([args.start]).returncode == 0
 
 runner = Runner()
+try:
+	try:
+		success = main(runner.args)
+	finally:
+		for p in Process.processes.copy():
+			p.kill()
 
-atexit.register(exit_vm)
-runner.prepare_environment()
+	if success and runner.args.status_dir:
+		with open(runner.args.status_dir + '/passed', 'x'):
+			pass
+finally:
+	os.sync()
+	runner.stop()
 
-if runner.args.start:
-	ctx = TestContext(runner.args)
-	ctx.start_dbus()
-	os.chdir(runner.args.testhome)
-	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
-
-	subprocess.run([runner.args.start])
-else:
-	run_tests(runner.args)
+sys.exit(0 if success else 1)

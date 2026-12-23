@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Execute the test suites; reject false passes without changing the harness."""
+"""Run the test suites and check their results in the guest."""
 from contextlib import ExitStack, suppress
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -11,7 +12,6 @@ import sys
 import time
 
 
-ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 SANITIZER = re.compile(
     r'(AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|'
     r'runtime error:|Sanitizer:DEADLYSIGNAL)')
@@ -80,26 +80,73 @@ def check_unit(tree):
     return errors
 
 
-def check_integration(logs, expected):
+def integration_modules(root):
+    return [f'{path.parent.name}/{path.stem}'
+            for path in root.glob('test*/*.py')
+            if path.name.startswith('test') or path.name.endswith('test.py')]
+
+
+def allowed_skip(test, kernel):
+    # mac80211 gained channel switch support during roaming in Linux 6.8.
+    version = re.match(r'(\d+)\.(\d+)(?:\.|-|$)', kernel)
+    return (version is not None and tuple(map(int, version.groups())) < (6, 8)
+            and test['name'] == 'testPSK-roam/chan_switch_test.'
+                                'Test.test_channel_switch_during_roam'
+            and test['details'] == ['Channel switch during roam requires Linux 6.8'])
+
+
+def check_report(path, expected, kernel):
     errors = []
-    path = logs / 'results.txt'
-    results = path.read_text().splitlines() if path.exists() else []
-    if sorted(results) != sorted(f'{test}:PASS' for test in expected):
-        errors.append('Incomplete or failing autotest results')
-    console = ANSI.sub('', (logs / 'console.log').read_text(errors='replace'))
-    if re.search(r'uncaught exception|Traceback \(most recent call last\)|'
-                 r'\|\s*(Timed out|Exception)\s*\|', console):
-        errors.append('Integration exception or timeout')
-    # A PASS in results.txt does not prove any test methods actually ran.
-    rows = re.findall(r'^\|\s*(test[^| ]+)\s*\|\s*(\d+)\s*\|'
-                      r'\s*(\d+)\s*\|\s*(\d+)\s*\|', console, re.M)
-    if sorted(row[0] for row in rows) != sorted(expected):
-        errors.append('Missing or duplicate integration summary rows')
-    for name, passed, failed, skipped in rows:
-        if int(passed) == 0 or int(failed) or int(skipped):
-            errors.append(f'Failed, skipped, or empty suite: {name}')
+    try:
+        report = json.loads(path.read_text())
+        modules = report['modules']
+        if type(report['version']) is not int or report['version'] != 1:
+            return ['Unsupported integration report']
+        if not isinstance(modules, list):
+            return ['Unsupported integration report']
+        if not expected or sorted(m['name'] for m in modules) != sorted(expected):
+            errors.append('Missing, unexpected or duplicate integration modules')
+
+        for module in modules:
+            name = module['name']
+            tests = module['tests']
+            if not isinstance(tests, list) or not tests:
+                errors.append(f'Empty or invalid module: {name}')
+                continue
+            if (module['complete'] is not True or
+                    type(module['discovered']) is not int or
+                    module['discovered'] != len(tests) or
+                    module['status'] != 'pass' or module['fixtures'] != []):
+                errors.append(f'Failed or incomplete module: {name}')
+
+            seen = set()
+            for test in tests:
+                case = test['name']
+                if (not isinstance(case, str) or not case.startswith(name + '.')
+                        or case in seen):
+                    errors.append(f'Invalid or duplicate test in {name}')
+                    continue
+                seen.add(case)
+                if test['status'] == 'pass' and test['details'] == []:
+                    continue
+                if test['status'] == 'skip' and allowed_skip(test, kernel):
+                    continue
+                errors.append(f"{case}: {test['status']}")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        errors.append(f'Invalid integration report: {exc}')
+    return errors
+
+
+def check_integration(logs, expected, kernel=None):
+    errors = check_report(logs / 'results.json', expected,
+                          kernel or os.uname().release)
+    # Exceptions in asynchronous callbacks can bypass unittest.
+    console = (logs / 'console.log').read_text(errors='replace')
+    if not errors and re.search(
+            r'uncaught exception|Traceback \(most recent call last\)', console):
+        errors.append('Uncaught integration exception')
     for path in logs.rglob('*'):
-        if not path.is_file():
+        if not path.is_file() or path.name == 'results.json':
             continue
         text = path.read_text(errors='replace')
         if SANITIZER.search(text):
@@ -154,16 +201,16 @@ def main():
     else:
         tree = root / 'owd'
         python = os.environ['CI_PYTHON']
-        expected = sorted(path.name for path in (tree / 'autotests').glob(
-            'test*') if path.is_dir())
+        expected = integration_modules(tree / 'autotests')
         if not expected:
-            errors.append('No integration suites selected')
+            errors.append('No integration modules selected')
         (logs / 'processes').mkdir()
         command = [python, '-u', os.environ['CI_INTEGRATION_RUNNER'],
                    '--testhome', str(tree), '--autotests', 'test*',
                    '--timeout', '600',
                    '--log', str(logs / 'processes'),
-                   '--result', str(logs / 'results.txt')]
+                   '--result-format', 'json',
+                   '--result', str(logs / 'results.json')]
         if run(command, logs / 'console.log', cwd=tree, deadline=deadline,
                terminal=True):
             errors.append('Integration runner failed')

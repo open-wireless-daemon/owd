@@ -155,7 +155,7 @@ class Test(unittest.TestCase):
         ctx.start_process(['ip', 'addr','add', '192.168.1.1/255.255.128.0',
                             'dev', hapd.ifname]).wait()
         ctx.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        ctx.start_process(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf',
+        ctx.start_service(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf',
                            '-lf', '/tmp/dhcpd.leases',
                            hapd.ifname])
         IWD.copy_to_storage('static.psk', '/tmp/storage-main', 'ap-main.psk')

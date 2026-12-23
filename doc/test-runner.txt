@@ -145,20 +145,23 @@ By default, the automated test configuration directories reside in
 			...
 
 The runner executes one Python module per guest CPU in parallel. Use
--j N to set the number of workers or -j 1 to run tests serially. Tests
-using physical adapters (--hw) or a shared iwmon capture (--monitor)
-run serially.
+-j N to set the number of workers or -j 1 to run tests serially. A
+shared iwmon capture (--monitor) runs serially. Physical adapters
+(--hw) require a single worker.
 
 Each module gets its own D-Bus, temporary files, hostname and IPC
 namespace. Simulated radios also use a separate network namespace.
 Methods within a module share these resources and run in sequence.
-With --log, each module writes to a separate directory, e.g.
-testOWE.connection_test.
+
+Results and process logs identify each module by directory and name,
+e.g. testOWE/connection_test. External tests use the absolute directory
+path. With --log, the runner records the kernel log once in dmesg.
+Module start and finish times on the console use the same clock.
 
 Each test method has 600 seconds to run, including setUp and tearDown.
 To set a different limit, import timeout from utils and decorate the
-method with e.g. @timeout(30). If a test times out, the runner stops
-the current module and continues with the next one.
+method with e.g. @timeout(30). A timeout stops the current module.
+With --hw, a timeout or abnormal worker exit stops the entire run.
 
 To run all automated tests:
 
@@ -177,6 +180,24 @@ The command line may look as follows:
 Glob matching is also supported when specifying a test list:
 
 	$ sudo ./test-runner -A testWPA*
+
+Use -S to select modules or methods within those directories. Each
+selector must match at least one test across the selected directories.
+
+	$ sudo ./test-runner -A testWPA2 -S connection_test.test_ccmp,failure_test
+
+Use -U to run unit test executables relative to <iwd>/unit, e.g.
+-U test-eapol. Unit tests run serially unless you specify -j N.
+Each executable gets a private working directory with its own copy
+of the certificate fixtures in ./unit/. Working directories, reports
+and logs distinguish tests by directory and executable name.
+
+Use --result <file> for a PASS or FAIL line per module. Add
+--result-format json for individual method outcomes and skip reasons.
+The JSON report records how many methods were discovered and whether
+the worker finished cleanup. It lists fixture errors separately and
+marks methods that never ran as not_run. The runner exits with a
+nonzero status if a test, a fixture or the runner fails.
 
 
 Creating Test Configurations
@@ -369,11 +390,13 @@ should not need any additional setup. This plugin is enabled by setting
 
 Writing Python Test Scripts
 ---------------------------
-The test-runner tool relies on test cases written in Python script language
-to exercise the functionality of IWD. The outcomes of the tests are determined
-by the exit status of a process running test and reported on per Python file
-bases. The test creators are highly encouraged to use the Python unit test
-framework.
+Write tests as methods of unittest.TestCase. The runner records each
+method's outcome after tearDown and cleanup, and reports setUpClass
+and tearDownClass errors separately.
+
+Use ctx.start_service() for a process that must stay alive until
+ctx.stop_process() or fixture cleanup. An earlier exit fails the module.
+Use ctx.start_process() for commands that exit on their own.
 
 For more information on Python unit test framework refer to the following page:
 

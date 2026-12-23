@@ -15,7 +15,7 @@ class Test(unittest.TestCase):
     def test_connection_success(self):
         env = os.environ.copy()
         env['STATE_DIRECTORY'] = '/tmp/ead'
-        p = ctx.start_process(['ead', '-i', 'eth1', '-d'], env=env)
+        p = ctx.start_service(['ead', '-i', 'eth1', '-d'], env=env)
 
         ead = EAD()
 

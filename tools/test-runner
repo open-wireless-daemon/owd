@@ -1,5 +1,8 @@
 #!/usr/bin/python3
 
+import sys
+from tempfile import TemporaryDirectory
 from runner import Runner
 
-Runner().start()
+with TemporaryDirectory(dir='/tmp') as status_dir:
+	sys.exit(Runner(status_dir).start())

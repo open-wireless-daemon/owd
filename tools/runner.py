@@ -4,12 +4,15 @@ from argparse import ArgumentParser, ArgumentTypeError, Namespace, SUPPRESS
 from configparser import ConfigParser
 from collections import namedtuple
 from shutil import copy, copytree, which, rmtree
+from pathlib import Path
+from tempfile import mkdtemp
 from glob import glob
 
 import os
 import ctypes
 import fcntl
 import sys
+import subprocess
 
 libc = ctypes.CDLL('libc.so.6', use_errno=True)
 libc.mount.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, \
@@ -73,6 +76,22 @@ def mount(source, target, fs, flags, options=''):
 		errno = ctypes.get_errno()
 		raise Exception("Could not mount %s (%d)" % (target, errno))
 
+def test_path(name):
+	return 'external' + name if os.path.isabs(name) else name
+
+def unit_workdir(root, home, name):
+	# The worker has a private tmpfs. Keep relative writes off the checkout.
+	workdir = Path(root) / test_path(name)
+	fixtures = workdir / 'unit'
+	fixtures.mkdir(parents=True)
+
+	# The build sets CERTDIR to ./unit/ for in-tree builds.
+	for pattern in ('cert-*.pem', '*-settings.8021x'):
+		for src in (Path(home) / 'unit').glob(pattern):
+			copy(src, fixtures)
+
+	return workdir
+
 def job_count(value):
 	jobs = int(value)
 	if jobs < 1:
@@ -87,13 +106,36 @@ def job_count(value):
 #
 class RunnerNamespace(Namespace):
 	def worker_count(self, cpus):
-		if self.hw or self.start or self.unit_tests is not None:
+		if self.hw or self.start:
 			return 1
 
 		if self.monitor and not self.log:
 			return 1
 
+		if self.unit_tests is not None:
+			return self.jobs or 1
+
 		return self.jobs or cpus
+
+	def unit_paths(self):
+		root = os.path.join(self.testhome, 'unit')
+		tests = {}
+		for selector in self.unit_tests.split(','):
+			path = os.path.join(root, selector)
+			matches = [path] if os.path.isfile(path) else glob(path)
+			executables = [p for p in matches if os.path.isfile(p)
+							and os.access(p, os.X_OK)]
+			if not executables:
+				raise ValueError("No executable test for " + selector)
+
+			for path in sorted(executables):
+				path = os.path.abspath(path)
+				name = path
+				if os.path.commonpath((root, path)) == root:
+					name = os.path.relpath(path, self.testhome)
+				tests[name] = path
+
+		return tests
 
 	def to_cmd(self):
 		ret = ''
@@ -136,14 +178,16 @@ class RunnerCoreArgParse(ArgumentParser):
 				type=os.path.abspath,
 				help='Enables iwmon output to file')
 		self.add_argument('--jobs', '-j', type=job_count,
-				help='Number of parallel autotest modules')
+				help='Number of parallel modules or unit tests')
 		self.add_argument('--sub-tests', '-S',
 				metavar='<subtests>',
 				type=str, help='List of subtests to run',
 				default=None, dest='sub_tests')
 		self.add_argument('--result', '-e',
 				type=os.path.abspath,
-				help='Writes PASS/FAIL to results file')
+				help='Write results to this file')
+		self.add_argument('--result-format', choices=('text', 'json'),
+				default='text', help='Format for --result')
 		self.add_argument('--hw', '-w',
 				type=str,
 				nargs='?',
@@ -155,6 +199,7 @@ class RunnerCoreArgParse(ArgumentParser):
 		self.add_argument('--testhome', help=SUPPRESS)
 		self.add_argument('--monitor-parent', help=SUPPRESS)
 		self.add_argument('--result-parent', help=SUPPRESS)
+		self.add_argument('--status-dir', help=SUPPRESS)
 		self.add_argument('--timeout', type=int, default=600,
 								help=SUPPRESS)
 
@@ -187,14 +232,20 @@ class RunnerCoreArgParse(ArgumentParser):
 	# Overwrite to use a custom namespace class and parse from env
 	def parse_args(self, *args):
 		if len(sys.argv) > 1:
-			return super().parse_args(*args, namespace=RunnerNamespace())
+			options = super().parse_args(*args,
+						namespace=RunnerNamespace())
+		else:
+			env = []
+			for k, v in os.environ.items():
+				env.append('--' + k.replace('_', '-'))
+				env.append(v)
 
-		options = []
-		for k, v in os.environ.items():
-			options.append('--' + k.replace('_', '-'))
-			options.append(v)
+			options, _ = self.parse_known_args(env, RunnerNamespace())
 
-		return self.parse_known_args(args=options, namespace=RunnerNamespace())[0]
+		if options.hw and options.jobs and options.jobs > 1:
+			self.error('--hw requires a single worker')
+
+		return options
 
 #
 # Arguments only needed outside the test environment
@@ -221,19 +272,20 @@ class RunnerArgParse(RunnerCoreArgParse):
 # implementation.
 #
 class Runner:
-	def __new__(self):
+	def __new__(self, status_dir=None):
 		parser = RunnerArgParse(description='IWD Test Runner')
 
 		args = parser.parse_args()
+		if status_dir:
+			args.status_dir = status_dir
 
 		# Common options
 		args.PATH = os.environ['PATH']
 
-		if 'testhome' not in args.to_cmd():
-			if os.getcwd().endswith('tools'):
-				args.testhome = '%s/../' % os.getcwd()
-			else:
-				args.testhome = os.getcwd()
+		if not args.testhome:
+			args.testhome = os.getcwd()
+			if os.path.basename(args.testhome) == 'tools':
+				args.testhome = os.path.dirname(args.testhome)
 
 		# If no runner is specified but we have a kernel image assume
 		# if the kernel is executable its UML, otherwise qemu
@@ -255,7 +307,6 @@ class Runner:
 
 class RunnerAbstract:
 	cmdline = []
-	env = None
 	name = "unnamed"
 
 	def __init__(self, args):
@@ -273,17 +324,12 @@ class RunnerAbstract:
 
 	def start(self):
 		print("Starting %s" % self.name)
-		os.execlpe(self.cmdline[0], *self.cmdline, self.env)
+		# Powering off the guest does not convey the test exit status.
+		code = subprocess.call(self.cmdline)
+		return code or int(not os.path.isfile(self.args.status_dir + '/passed'))
 
 	def prepare_environment(self):
-		path = os.environ['PATH']
-		os.environ['PATH'] = '%s/src' % self.args.testhome
-		os.environ['PATH'] += ':%s/tools' % self.args.testhome
-		os.environ['PATH'] += ':%s/client' % self.args.testhome
-		os.environ['PATH'] += ':%s/monitor' % self.args.testhome
-		os.environ['PATH'] += ':%s/wired' % self.args.testhome
-		os.environ['PATH'] += ':' + path
-
+		self.args.testhome = os.path.abspath(self.args.testhome)
 		sys.path.append(self.args.testhome + '/autotests/util')
 
 		#
@@ -295,6 +341,11 @@ class RunnerAbstract:
 
 		# Clear out any log files from other test runs
 		if self.args.log:
+			log = os.path.realpath(self.args.log)
+			home = os.path.realpath(self.args.testhome)
+			if os.path.commonpath((log, home)) == log:
+				raise ValueError('--log would delete the checkout')
+
 			for f in [os.path.join(self.args.log, file) for file in os.listdir(self.args.log)]:
 				print("removing %s" % f)
 
@@ -305,18 +356,23 @@ class RunnerAbstract:
 
 		fcntl.ioctl(STDIN_FILENO, TIOCSTTY, 1)
 
-		if self.args.start or self.args.unit_tests is not None:
+		if self.args.start:
 			os.system('ip link set dev lo up')
-			self._prepare_storage()
+			self._prepare_files()
 
-	def _prepare_storage(self):
+	def _prepare_files(self):
+		home = self.args.testhome
+		dirs = ('src', 'tools', 'client', 'monitor', 'wired')
+		path = [home + '/' + d for d in dirs]
+		os.environ['PATH'] = ':'.join(path + [os.environ['PATH']])
+
 		os.makedirs('/tmp/iwd', exist_ok=True)
-		misc = self.args.testhome + '/autotests/misc'
+		misc = home + '/autotests/misc'
 		for name in ('certs', 'secrets'):
 			copytree(misc + '/' + name, '/tmp/' + name)
 		copy(misc + '/phonesim/phonesim.conf', '/tmp')
 
-	def prepare_autotest(self, test):
+	def prepare_test(self, test):
 		# Keep PIDs unique across suites. Wireless netlink socket owners
 		# are identified by port ID even across network namespaces.
 		flags = CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC
@@ -327,13 +383,16 @@ class RunnerAbstract:
 
 		mount('none', '/', '', MS_REC | MS_PRIVATE)
 
-		# The checkout and logs may be under /tmp.
-		paths = [self.args.testhome, test, self.args.log]
+		# Keep access to inputs and logs hidden by the private mounts.
+		paths = {self.args.testhome, test}
+		if self.args.log:
+			paths.add(self.args.log)
 		if self.args.monitor:
-			paths.append(os.path.dirname(self.args.monitor))
-		paths = sorted(set(os.path.abspath(p) for p in paths if p))
-		saved = {p: os.open(p, os.O_PATH) for p in paths if
-				p.startswith(('/tmp/', '/run/', '/dev/shm/'))}
+			paths.add(os.path.dirname(self.args.monitor))
+		hidden = ('/tmp/', '/run/', '/dev/shm/', '/var/lib/iwd/',
+							'/var/lib/dhcp/')
+		saved = {p: os.open(p, os.O_PATH) for p in sorted(paths)
+						if (p + '/').startswith(hidden)}
 
 		# Remount sysfs to show the worker's network interfaces.
 		mounts = mounts_runtime
@@ -349,15 +408,32 @@ class RunnerAbstract:
 				mount('tmpfs', path, 'tmpfs',
 					MS_NOSUID | MS_NODEV, 'mode=0755')
 
-		for path, fd in saved.items():
-			if not os.path.isdir(path):
-				os.makedirs(path)
-				mount('/proc/self/fd/%d' % fd, path, '',
-							MS_BIND | MS_REC)
-			os.close(fd)
+		# Never bind a checkout over fixture storage such as /tmp/iwd.
+		if saved:
+			root = mkdtemp(prefix='runner-', dir='/tmp')
+			for path, fd in saved.items():
+				target = root + path
+				if not os.path.isdir(target):
+					os.makedirs(target)
+					mount('/proc/self/fd/%d' % fd, target,
+							'', MS_BIND | MS_REC)
+				os.close(fd)
+
+			if self.args.testhome in saved:
+				self.args.testhome = root + self.args.testhome
+				sys.path.insert(0, self.args.testhome + '/tools')
+				sys.path.insert(1, self.args.testhome + '/autotests/util')
+			if test in saved:
+				test = root + test
+			if self.args.log in saved:
+				self.args.log = root + self.args.log
+			monitor = self.args.monitor
+			if monitor and os.path.dirname(monitor) in saved:
+				self.args.monitor = root + monitor
 
 		os.makedirs('/run/hostapd', exist_ok=True)
-		self._prepare_storage()
+		self._prepare_files()
+		return test
 
 	# For QEMU/UML runners
 	def _prepare_mounts(self, extra=[]):
@@ -368,10 +444,7 @@ class RunnerAbstract:
 				print("%s already mounted, skipping" % entry.target)
 				continue
 
-			try:
-				os.lstat(entry.target)
-			except:
-				os.mkdir(entry.target, 755)
+			os.makedirs(entry.target, exist_ok=True)
 
 			mount(entry.source, entry.target, entry.fstype, entry.flags,
 				entry.options)
@@ -543,6 +616,8 @@ class QemuRunner(RunnerAbstract):
 			])
 
 
+		qemu_cmdline.extend(['-virtfs', 'local,path=%s,%s' %
+				(args.status_dir, mount_options('statusdir'))])
 		self.cmdline = qemu_cmdline
 
 	def _find_pci_adapters(self):
@@ -582,6 +657,8 @@ class QemuRunner(RunnerAbstract):
 			mounts.append(MountInfo('9p', 'resultdir', self.args.result_parent,
 					'trans=virtio,version=9p2000.L,msize=10240', 0))
 
+		mounts.append(MountInfo('9p', 'statusdir', self.args.status_dir,
+					'trans=virtio,version=9p2000.L,msize=10240', 0))
 		self._prepare_mounts(extra=mounts)
 
 		super().prepare_environment()
@@ -636,6 +713,8 @@ class UmlRunner(RunnerAbstract):
 			mounts.append(MountInfo('hostfs', 'hostfs', self.args.result_parent,
 						self.args.result_parent, 0))
 
+		mounts.append(MountInfo('hostfs', 'hostfs', self.args.status_dir,
+						self.args.status_dir, 0))
 		mounts.append(MountInfo('hostfs', 'hostfs', self.args.testhome,
 					self.args.testhome, 0))
 

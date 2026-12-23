@@ -109,7 +109,7 @@ class Test(unittest.TestCase):
         cls.ns1.start_process(['ip', 'addr','add', '192.168.1.1/17',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
+        cls.ns1.start_service(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
                                '-lf', '/tmp/dhcpd.leases',
                                cls.hapd.ifname])
 
@@ -134,7 +134,7 @@ class Test(unittest.TestCase):
             DNSSL test1 test2 { AdvDNSSLLifetime 3600; };
             };''')
         config.close()
-        cls.ns1.start_process(['radvd', '-n', '-d5',
+        cls.ns1.start_service(['radvd', '-n', '-d5',
                                '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
 
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']

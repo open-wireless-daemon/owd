@@ -56,9 +56,6 @@ let
     if [[ -e /proc/sys/crypto/af_alg_restrict ]]; then
       sysctl -w crypto.af_alg_restrict=0
     fi
-    ${lib.optionalString integration ''
-      ip link add eth0 type veth peer name eth1
-    ''}
     exec ${scope} ${python}/bin/python3 ${./run-tests.py} ${suite} \
       ${packages.ell.tests} ${packages.owd.tests}
   '';

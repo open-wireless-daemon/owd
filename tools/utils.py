@@ -1,5 +1,6 @@
 import os
 import subprocess
+import signal
 import fcntl
 import sys
 import traceback
@@ -71,9 +72,11 @@ def process_scope(name):
 class Process(subprocess.Popen):
 	processes = set()
 	cleanup_stack = None
+	service_exit = None
 	testargs = RunnerCoreArgParse().parse_args()
 
-	def __init__(self, args, namespace=None, outfile=None, env=None, check=False, cleanup=None):
+	def __init__(self, args, namespace=None, outfile=None, env=None,
+			check=False, cleanup=None, service=False, logfile=None):
 		self.write_fds = []
 		self.io_watch = None
 		self.cleanup = cleanup
@@ -83,7 +86,11 @@ class Process(subprocess.Popen):
 		self.killed = False
 		self.namespace = namespace
 
-		logfile = os.path.basename(args[0])
+		if logfile is None:
+			logfile = args[0]
+			if os.path.dirname(logfile):
+				logfile = 'commands' + os.path.abspath(logfile)
+		self.stop_signal = None
 
 		if not shutil.which(args[0]):
 			raise Exception("%s is not found on system" % args[0])
@@ -95,6 +102,7 @@ class Process(subprocess.Popen):
 			args = ['ip', 'netns', 'exec', namespace] + args
 			logfile += '-%s' % namespace
 
+		self.service = logfile if service else None
 		if outfile:
 			self._append_outfile(outfile)
 
@@ -175,29 +183,17 @@ class Process(subprocess.Popen):
 
 	@classmethod
 	def write_separators(cls, sep):
-		#
-		# There are either log running processes (cls.processes) or
-		# processes that have terminated already but a log file exists
-		# on disk. We still want the separators to show for both cases
-		# so after writing separators for running processes, also
-		# write them in any additional log files.
-		#
-		nowrite = []
-
+		written = set()
 		for proc in cls.processes:
 			cls._write_io(proc, sep, stdout=False)
-			nowrite.append(proc.args[0])
+			written.update(Path(f.name) for f in proc.write_fds)
 
+		# Include logs from commands that have already exited.
 		if cls.testargs.log:
-			logfiles = os.listdir(cls.testargs.log)
-
-			extra = list(set(logfiles) - set(nowrite))
-
-			for log in extra:
-				logfile = os.path.join(cls.testargs.log, log)
-				with open(logfile, 'a') as f:
-					f.write(sep)
-				f.close()
+			for path in Path(cls.testargs.log).rglob('*'):
+				if path.is_file() and path not in written:
+					with path.open('a') as f:
+						f.write(sep)
 
 	def process_io(self, source, condition):
 		self.hup = bool(condition & GLib.IO_HUP)
@@ -228,8 +224,8 @@ class Process(subprocess.Popen):
 		uid = int(os.environ.get('SUDO_UID', os.getuid()))
 		dir = os.path.dirname(file)
 
-		if not os.path.exists(dir):
-			os.mkdir(dir)
+		if not os.path.isdir(dir):
+			os.makedirs(dir, exist_ok=True)
 			os.chown(dir, uid, gid)
 
 		try:
@@ -288,6 +284,11 @@ class Process(subprocess.Popen):
 
 		self.killed = True
 		self.processes.discard(self)
+		# Some services (haveged) report a signal as a shell exit status.
+		sig = self.stop_signal
+		if self.service and Process.service_exit and (sig is None or
+				self.returncode not in (0, -sig, 128 + sig)):
+			Process.service_exit(self.service, self.returncode)
 		self.write_fds = []
 
 		if self.io_watch:
@@ -300,23 +301,26 @@ class Process(subprocess.Popen):
 			self.cleanup = None
 			cleanup()
 
+	def _stop(self, sig):
+		# A descendant may keep stdout open after the service exits.
+		if self.poll() is None:
+			self.send_signal(sig)
+			if self.returncode is None:
+				self.stop_signal = sig
+
 	# Override kill()
 	def kill(self, force=False):
 		if self.killed:
 			return
 
 		print("Killing process {}".format(self.args))
-
-		if force:
-			super().kill()
-		else:
-			self.terminate()
+		self._stop(signal.SIGKILL if force else signal.SIGTERM)
 
 		try:
 			self.wait(timeout=15)
 		except TimeoutError:
 			print("Process %s did not complete in 15 seconds!" % self.args[0])
-			super().kill()
+			self._stop(signal.SIGKILL)
 			super().wait(timeout=5)
 
 		self._cleanup()
@@ -380,6 +384,10 @@ class Namespace:
 
 		return Process(args, namespace=self.name, env=env, **kwargs)
 
+	def start_service(self, args, **kwargs):
+		"""Start a fixture expected to stay alive until explicitly stopped."""
+		return self.start_process(args, service=True, **kwargs)
+
 	def stop_process(self, p, force=False):
 		p.kill(force)
 
@@ -417,7 +425,7 @@ class Namespace:
 			f.write('</busconfig>\n')
 
 		args = ['dbus-daemon', '--config-file=%s' % cfg]
-		self.dbus_process = self.start_process(args)
+		self.dbus_process = self.start_service(args)
 		self.dbus_process.wait_for_socket(path, 5)
 
 		self._bus = dbus.bus.BusConnection(address_or_type=self.dbus_address)
@@ -464,7 +472,7 @@ class Namespace:
 		if Process.is_verbose('iwd-sae'):
 			env['IWD_SAE_DEBUG'] = '1'
 
-		proc = self.start_process(args, env=env)
+		proc = self.start_service(args, env=env)
 
 		proc.wait_for_service(self, 'net.connman.iwd', 20)
 

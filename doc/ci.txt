@@ -19,8 +19,8 @@ and the CI scripts.
 
 Each test job boots a NixOS VM under QEMU.  Unit tests run "make check"
 in both trees, passing --all to each test program.  Integration tests
-run OWD's autotests/test* suites using tools/run-tests, mac80211_hwsim
-and a pair of virtual Ethernet interfaces.
+run OWD's autotests/test* suites using tools/run-tests and mac80211_hwsim.
+Each module gets its own network namespace and virtual Ethernet pair.
 
 	Architecture	Build				Tests	Kernels
 	x86_64		GCC, glibc			Both	All
@@ -35,8 +35,10 @@ and a pair of virtual Ethernet interfaces.
 Test results
 ============
 
-Skipped tests, incomplete results, sanitizer errors and iwd crashes
-fail the job.  Kernel warnings appear in the job summary for review.
+Failed or missing tests, sanitizer errors and unexpected service exits
+fail the job.  The only permitted skip is the channel switch test in
+testPSK-roam on kernels before Linux 6.8.  Kernel warnings appear in
+the job summary for review.
 
 The logs-<job>-attempt-<number> artifact lists the commit IDs in
 revisions.txt and the test configuration in profile.txt.  See build.log
@@ -45,9 +47,9 @@ test-logs/logs/.
 
 	journal.log	Guest journal, including kernel warnings
 	ell/ and owd/	Unit test logs
-	results.txt	Integration test results by suite
+	results.json	Integration test outcomes, skip reasons and fixture errors
 	console.log	Integration test output
-	processes/	Individual process logs
+	processes/	Process logs by module and a shared dmesg log
 
 
 Running the tests locally

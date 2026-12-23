@@ -26,6 +26,7 @@ def kernel_is_newer(min_version="6.8"):
 
     return version.parse(match.group(1)) >= version.parse(min_version)
 
+@unittest.skipUnless(kernel_is_newer(), 'Channel switch during roam requires Linux 6.8')
 class Test(unittest.TestCase):
     def test_channel_switch_during_roam(self):
         wd = self.wd
@@ -90,9 +91,6 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not kernel_is_newer():
-            raise unittest.SkipTest()
-
         IWD.copy_to_storage('TestFT.psk')
 
         cls.bss_hostapd = [ HostapdCLI(config='ft-psk-ccmp-1.conf'),

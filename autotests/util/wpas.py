@@ -42,7 +42,7 @@ class Wpas:
         if Process.is_verbose('wpa_supplicant-dbg'):
             cmd += ['-d']
 
-        self.wpa_supplicant = ctx.start_process(cmd, cleanup=self._cleanup_sockets)
+        self.wpa_supplicant = ctx.start_service(cmd, cleanup=self._cleanup_sockets)
         self.io_watch = GLib.io_add_watch(self._get_socket(), GLib.IO_IN, self._handle_data_in)
 
         self.p2p_peers = {}

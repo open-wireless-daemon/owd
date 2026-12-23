@@ -105,7 +105,7 @@ class Test(unittest.TestCase):
 
         if not go:
             ctx.start_process(['ip', 'addr', 'add','dev', peer_ifname, '192.168.1.20/255.255.255.0']).wait()
-            dhcp = ctx.start_process(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf', '-lf', self.leases_path, peer_ifname])
+            dhcp = ctx.start_service(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf', '-lf', self.leases_path, peer_ifname])
             self.dhcp = dhcp
 
             wd.wait_for_object_condition(wpas, 'len(obj.p2p_clients) == 1', max_wait=3)
@@ -120,7 +120,7 @@ class Test(unittest.TestCase):
             if Process.is_verbose('dhclient'):
                 extra_params.append('-v')
 
-            dhcp = ctx.start_process(['dhclient', '-d', '--no-pid', '-cf', '/dev/null', '-lf', self.leases_path,
+            dhcp = ctx.start_service(['dhclient', '-d', '--no-pid', '-cf', '/dev/null', '-lf', self.leases_path,
                 '-sf', '/tmp/dhclient-script'] + extra_params + [peer_ifname])
             self.dhcp = dhcp
 

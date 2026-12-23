@@ -189,14 +189,14 @@ class Test(unittest.TestCase):
         cls.ns1.start_process(['ip', 'addr','add', '192.168.1.1/17',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
+        cls.ns1.start_service(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
                                '-lf', '/tmp/dhcpd.leases',
                                cls.hapd.ifname])
 
         cls.ns1.start_process(['ip', 'addr', 'add', '3ffe:501:ffff:100::1/72',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd6.leases']).wait()
-        cls.ns1.start_process(['dhcpd', '-6', '-f', '-d',
+        cls.ns1.start_service(['dhcpd', '-6', '-f', '-d',
                                '-cf', '/tmp/dhcpd-v6.conf',
                                '-lf', '/tmp/dhcpd6.leases',
                                cls.hapd.ifname])
@@ -218,7 +218,7 @@ class Test(unittest.TestCase):
             route 3ffe:501:ffff:500::/66 { AdvRoutePreference high; };
             };''')
         config.close()
-        cls.ns1.start_process(['radvd', '-n', '-d5',
+        cls.ns1.start_service(['radvd', '-n', '-d5',
                                '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
 
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']
