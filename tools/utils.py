@@ -98,6 +98,9 @@ class Process(subprocess.Popen):
 		if Process.is_verbose(args[0], log=False):
 			self.verbose = True
 
+		# iwctl may wait for a full scan before connecting.
+		wait_timeout = 30 if os.path.basename(args[0]) == 'iwctl' else 10
+
 		if namespace:
 			args = ['ip', 'netns', 'exec', namespace] + args
 			logfile += '-%s' % namespace
@@ -126,7 +129,7 @@ class Process(subprocess.Popen):
 		print("Starting process {}".format(self.args))
 
 		if check:
-			self.wait(10)
+			self.wait(wait_timeout)
 			self.killed = True
 			if self.returncode != 0:
 				raise subprocess.CalledProcessError(returncode=self.returncode,
