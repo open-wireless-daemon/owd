@@ -37,6 +37,8 @@ let
     ];
     pathsToLink = [ "/bin" "/sbin" ];
   };
+  scope = lib.optionalString integration
+    "${pkgs.systemd}/bin/systemd-run --scope --quiet -p Delegate=yes";
   execute = pkgs.writeShellScript "owd-ci-test" ''
     set -euo pipefail
     export PATH=${runtime}/bin:${runtime}/sbin
@@ -57,7 +59,7 @@ let
     ${lib.optionalString integration ''
       ip link add eth0 type veth peer name eth1
     ''}
-    exec ${python}/bin/python3 ${./run-tests.py} ${suite} \
+    exec ${scope} ${python}/bin/python3 ${./run-tests.py} ${suite} \
       ${packages.ell.tests} ${packages.owd.tests}
   '';
   test = pkgs.testers.runNixOSTest {

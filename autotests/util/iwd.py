@@ -1390,9 +1390,10 @@ class IWD(AsyncOpAbstract):
                             iwd_storage_dir = IWD_STORAGE_DIR, namespace=ctx,
                             developer_mode = True):
         self.namespace = namespace
+        self.psk_agents = []
+        self._iwd_proc = None
         self._bus = namespace.get_bus()
         self._object_manager_if = None
-        self._iwd_proc = None
 
         if start_iwd_daemon:
             if self.namespace.is_process_running('iwd'):
@@ -1411,27 +1412,22 @@ class IWD(AsyncOpAbstract):
         if self.namespace.name is None:
             IWD._default_instance = weakref.ref(self)
 
-        self.psk_agents = []
-
     def stop(self):
-        if self.namespace.is_process_running('iwd'):
-            self._iwd_proc.kill()
-
-    def __del__(self):
-        for agent in self.psk_agents:
-            self.unregister_psk_agent(agent)
-
-        self.psk_agents = []
-
-        self._object_manager_if = None
-        self._known_networks = None
-        self._devices = None
-
         if self._iwd_proc is not None:
             self.namespace.stop_process(self._iwd_proc)
             self._iwd_proc = None
+            self.psk_agents.clear()
 
-        self.namespace = None
+    def __del__(self):
+        # The test cleanup may already have stopped our daemon.
+        if self._iwd_proc is not None and self._iwd_proc.killed:
+            return
+
+        try:
+            for agent in self.psk_agents.copy():
+                self.unregister_psk_agent(agent)
+        finally:
+            self.stop()
 
     @property
     def _object_manager(self):

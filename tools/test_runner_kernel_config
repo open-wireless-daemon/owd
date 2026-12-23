@@ -1,5 +1,6 @@
 #! /bin/sh
 
+scripts/config --enable CONFIG_CGROUPS
 scripts/config --enable CONFIG_CFG80211
 scripts/config --enable CONFIG_MAC80211
 scripts/config --enable CONFIG_MAC80211_HWSIM

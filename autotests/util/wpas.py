@@ -13,11 +13,6 @@ from utils import Process
 ctrl_count = 0
 
 class Wpas:
-    io_watch = None
-    sockets = {}
-    wpa_supplicant = None
-    cleanup_paths = []
-
     def _start_wpas(self, config_name=None, p2p=False):
         if not shutil.which('wpa_supplicant'):
             print('wpa_supplicant not found, skipping test')
@@ -47,9 +42,7 @@ class Wpas:
         if Process.is_verbose('wpa_supplicant-dbg'):
             cmd += ['-d']
 
-        self.wpa_supplicant = ctx.start_process(cmd)
-
-        self.sockets = {}
+        self.wpa_supplicant = ctx.start_process(cmd, cleanup=self._cleanup_sockets)
         self.io_watch = GLib.io_add_watch(self._get_socket(), GLib.IO_IN, self._handle_data_in)
 
         self.p2p_peers = {}
@@ -62,6 +55,10 @@ class Wpas:
         self.wait_for_event('OK')
 
     def __init__(self, *args, **kwargs):
+        self.io_watch = None
+        self.sockets = {}
+        self.wpa_supplicant = None
+        self.cleanup_paths = []
         self._start_wpas(*args, **kwargs)
 
     def _get_config(self):
@@ -359,21 +356,22 @@ class Wpas:
     def disconnect(self):
         self._ctrl_request('DISCONNECT')
 
-    # Probably needed: remove references to self so that the GC can call __del__ automatically
-    def clean_up(self):
+    def _cleanup_sockets(self):
+        self.wpa_supplicant = None
         if self.io_watch is not None:
             GLib.source_remove(self.io_watch)
             self.io_watch = None
         for ifname in self.sockets:
             self.sockets[ifname].close()
         self.sockets = {}
-        if self.wpa_supplicant is not None:
-            ctx.stop_process(self.wpa_supplicant)
-            self.wpa_supplicant = None
         for path in self.cleanup_paths:
             if os.path.exists(path):
                 os.remove(path)
         self.cleanup_paths = []
+
+    def clean_up(self):
+        if self.wpa_supplicant is not None:
+            ctx.stop_process(self.wpa_supplicant)
 
     def __del__(self):
         self.clean_up()

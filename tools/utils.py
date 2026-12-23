@@ -6,22 +6,55 @@ import traceback
 import shutil
 import dbus
 
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from gi.repository import GLib
-from weakref import WeakValueDictionary
+from pathlib import Path
 from re import fullmatch
-from time import sleep
+from time import monotonic, sleep
 
 from runner import RunnerCoreArgParse
 
-class Process(subprocess.Popen):
-	processes = WeakValueDictionary()
-	testargs = RunnerCoreArgParse().parse_args()
+def _raise_error(error):
+	raise error
 
-	def __new__(cls, *args, **kwargs):
-		obj = super().__new__(cls)
-		cls.processes[id(obj)] = obj
-		return obj
+@contextmanager
+def process_scope(name):
+	# Children inherit our cgroup at fork, even if they later daemonize.
+	entries = Path('/proc/self/cgroup').read_text().splitlines()
+	path = next(line[3:] for line in entries if line.startswith('0::'))
+	parent = Path('/sys/fs/cgroup' + path)
+	group = parent / name
+	group.mkdir()
+	previous = Process.cleanup_stack
+	try:
+		(group / 'cgroup.procs').write_text('0')
+		with ExitStack() as stack:
+			Process.cleanup_stack = stack
+			yield
+	finally:
+		Process.cleanup_stack = previous
+		(parent / 'cgroup.procs').write_text('0')
+
+		# A crashed worker may leave nested groups and untracked children.
+		# Older kernels lack cgroup.kill. Never reuse a dirty guest.
+		kill = group / 'cgroup.kill'
+		if kill.exists():
+			kill.write_text('1')
+
+		deadline = monotonic() + 5
+		while 'populated 1' in (group / 'cgroup.events').read_text():
+			if monotonic() >= deadline:
+				raise RuntimeError("Processes left in %s" % group)
+			sleep(0.01)
+
+		for path, _, _ in os.walk(group, topdown=False):
+			os.rmdir(path)
+
+class Process(subprocess.Popen):
+	processes = set()
+	cleanup_stack = None
+	testargs = RunnerCoreArgParse().parse_args()
 
 	def __init__(self, args, namespace=None, outfile=None, env=None, check=False, cleanup=None):
 		self.write_fds = []
@@ -65,6 +98,9 @@ class Process(subprocess.Popen):
 
 		super().__init__(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 					env=env, cwd=os.getcwd())
+		self.processes.add(self)
+		if self.cleanup_stack is not None:
+			self.cleanup_stack.callback(self.kill)
 
 		# Set as non-blocking so read() in the IO callback doesn't block forever
 		fl = fcntl.fcntl(self.stdout, fcntl.F_GETFL)
@@ -111,18 +147,6 @@ class Process(subprocess.Popen):
 
 		return False
 
-	@classmethod
-	def get_all(cls):
-		return cls.processes.values()
-
-	@classmethod
-	def kill_all(cls):
-		for p in cls.processes.values():
-			if p.args[0] == 'dmesg':
-				continue
-
-			p.kill()
-
 	@staticmethod
 	def _write_io(instance, data, stdout=True):
 		for f in instance.write_fds:
@@ -154,10 +178,7 @@ class Process(subprocess.Popen):
 		#
 		nowrite = []
 
-		for proc in cls.processes.values():
-			if proc.killed:
-				continue
-
+		for proc in cls.processes:
 			cls._write_io(proc, sep, stdout=False)
 			nowrite.append(proc.args[0])
 
@@ -173,29 +194,28 @@ class Process(subprocess.Popen):
 				f.close()
 
 	def process_io(self, source, condition):
-		if condition & GLib.IO_HUP:
-			self.hup = True
+		self.hup = bool(condition & GLib.IO_HUP)
+		data = source.read()
+		if data:
+			data = data.decode('utf-8', errors='replace')
+			self.out += data
+			self._write_io(self, data)
+
+		if not self.hup:
+			return True
+
+		try:
 			self.wait()
 			bt = self.out.partition("++++++++ backtrace ++++++++")
 			if bt[1]:
-				raise Exception(f"Process {self.args[0]} crashed!\n{bt[1] + bt[2]}")
+				raise RuntimeError(f"Process {self.args[0]} crashed!\n{bt[1] + bt[2]}")
+		except Exception as e:
+			# GLib swallows callback exceptions. Report them at scope exit.
+			if self.cleanup_stack is None:
+				raise
+			self.cleanup_stack.callback(_raise_error, e)
 
-		data = source.read()
-
-		if not data:
-			return not self.hup
-
-		try:
-			data = data.decode('utf-8')
-		except:
-			return not self.hup
-
-		# Save data away in case the caller needs it (e.g. list_sta)
-		self.out += data
-
-		self._write_io(self, data)
-
-		return not self.hup
+		return False
 
 	def _append_outfile(self, file, append=True):
 		gid = int(os.environ.get('SUDO_GID', os.getgid()))
@@ -266,17 +286,22 @@ class Process(subprocess.Popen):
 		self._cleanup()
 
 	def _cleanup(self):
-		if self.cleanup:
-			self.cleanup()
+		if self.killed:
+			return
 
+		self.killed = True
+		self.processes.discard(self)
 		self.write_fds = []
 
 		if self.io_watch:
 			GLib.source_remove(self.io_watch)
 			self.io_watch = None
 
-		self.cleanup = None
-		self.killed = True
+		self.stdout.close()
+		if self.cleanup:
+			cleanup = self.cleanup
+			self.cleanup = None
+			cleanup()
 
 	# Override kill()
 	def kill(self, force=False):
@@ -292,9 +317,10 @@ class Process(subprocess.Popen):
 
 		try:
 			self.wait(timeout=15)
-		except:
+		except TimeoutError:
 			print("Process %s did not complete in 15 seconds!" % self.args[0])
 			super().kill()
+			super().wait(timeout=5)
 
 		self._cleanup()
 
@@ -352,8 +378,6 @@ class Namespace:
 
 		self.radios = []
 
-		Process.kill_all()
-
 	def __del__(self):
 		if self.name:
 			print("Removing namespace %s" % self.name)
@@ -385,7 +409,7 @@ class Namespace:
 		return True
 
 	def is_process_running(self, process):
-		for p in Process.get_all():
+		for p in Process.processes:
 			# Namespace processes are actually started by 'ip' where
 			# the actual process name is at index 4 of the arguments.
 			idx = 0 if not p.namespace else 4
@@ -529,7 +553,7 @@ class Namespace:
 	def __str__(self):
 		ret = 'Namespace: %s\n' % self.name
 		ret += 'Processes:\n'
-		for p in Process.get_all():
+		for p in Process.processes:
 			ret += '\t%s' % str(p)
 
 		ret += 'Radios:\n'

@@ -8,7 +8,7 @@ import atexit
 import time
 import unittest
 import importlib
-from unittest.result import TestResult
+from contextlib import ExitStack, suppress
 import multiprocessing
 import re
 import traceback
@@ -23,7 +23,7 @@ import dbus.mainloop.glib
 from gi.repository import GLib
 
 from runner import Runner
-from utils import Process, Namespace, BarChart
+from utils import Process, Namespace, BarChart, process_scope
 
 config = None
 intf_id = 0
@@ -46,7 +46,7 @@ def write_results(file, results):
 
 def exit_vm():
 	if config:
-		for p in Process.get_all():
+		for p in Process.processes.copy():
 			print("Process %s still running!" % p.args[0])
 			p.kill()
 
@@ -127,6 +127,7 @@ class VirtualRadio(Radio):
 	def __init__(self, name, default_ns, cfg=None):
 		global config
 
+		self._radio = None
 		self.disable_cipher = None
 		self.disable_iftype = None
 
@@ -146,6 +147,9 @@ class VirtualRadio(Radio):
 		super().__init__(self._radio.name, default_ns, used_by)
 
 	def __del__(self):
+		if self._radio is None:
+			return
+
 		super().__del__()
 
 		# If the radio was moved into a namespace this will fail
@@ -181,13 +185,15 @@ class HostapdInstance:
 		self.radio = radio
 		self.config = config
 		self.cli = None
+		self.intf = None
 
 		self.intf = radio.create_interface(self.config, 'hostapd')
 		self.intf.set_interface_state('up')
 
 	def __del__(self):
 		print("Removing HostapdInstance %s" % self.config)
-		self.intf.set_interface_state('down')
+		if self.intf is not None:
+			self.intf.set_interface_state('down')
 		self.radio = None
 		self.intf = None
 
@@ -203,6 +209,7 @@ class Hostapd:
 		process since hostapd can be started with multiple config files.
 	'''
 	def __init__(self, ns, radios, configs, radius):
+		self.process = None
 		if len(configs) != len(radios):
 			raise Exception("Config (%d) and radio (%d) list length not equal" % \
 						(len(configs), len(radios)))
@@ -287,6 +294,9 @@ class Hostapd:
 		return None
 
 	def __del__(self):
+		if self.process is None:
+			return
+
 		print("Removing Hostapd")
 		try:
 			os.remove(self.global_ctrl_iface)
@@ -294,11 +304,10 @@ class Hostapd:
 			print("Failed to remove %s" % self.global_ctrl_iface)
 
 		for hapd in self.instances:
-			GLib.source_remove(hapd.cli.io_watch)
+			if hapd.cli is not None:
+				GLib.source_remove(hapd.cli.io_watch)
 
-		# Hostapd may have already been stopped
-		if self.process:
-			self.process.kill()
+		self.process.kill()
 
 		# Hostapd creates simdb sockets for EAP-SIM/AKA tests but does not
 		# clean them up.
@@ -668,144 +677,64 @@ def build_test_list(args):
 
 SimpleResult = namedtuple('SimpleResult', 'run failures errors skipped time')
 
+class TestResult(unittest.TextTestResult):
+	def startTest(self, test):
+		super().startTest(test)
+		Process.write_separators(os.path.basename(os.getcwd()),
+						"\n====== %s ======\n\n" % test.id())
+		self.cleanup = ExitStack()
+		self.cleanup.enter_context(process_scope('case'))
+
+	def stopTest(self, test):
+		self.cleanup.close()
+		super().stopTest(test)
+
 def start_test(ctx, subtests, rqueue):
-	'''
-		Run an individual test. 'subtests' are parsed prior to calling
-		but these effectively make up a single test. 'rqueue' is the
-		results queue which is required since this is using
-		multiprocessing.
-	'''
-	run = 0
-	errors = 0
-	failures = 0
-	skipped = 0
-
-	start = time.time()
-	#
-	# Iterate through each individual python test.
-	#
-	for s in subtests:
+	sys.path.insert(1, os.getcwd())
+	start = time.monotonic()
+	runner = unittest.TextTestRunner(stream=sys.__stdout__, verbosity=2,
+						resultclass=TestResult)
+	run = failures = errors = skipped = 0
+	for name, methods in subtests.items():
+		module = importlib.import_module(name)
 		loader = unittest.TestLoader()
-		try:
-			module = importlib.import_module(os.path.splitext(s)[0])
-		except OSError as e:
-			dbg(subprocess.check_output("cat /proc/buddyinfo", shell=True).decode('utf-8'))
-			dbg(subprocess.check_output("dmesg | tail -80", shell=True).decode('utf-8'))
-			print(ctx)
-			raise e
+		if methods and '' not in methods:
+			loader.testNamePatterns = ['*.' + m for m in methods]
 
-		subtest = loader.loadTestsFromModule(module)
+		# Let unittest run the class fixtures once around the selected
+		# methods. A failed setUpClass must skip the whole class.
+		for tests in loader.loadTestsFromModule(module):
+			if not tests.countTestCases():
+				continue
 
-		# The test suite is being (ab)used to get a bit more granularity
-		# with individual tests. The 'normal' way to use unittest is to
-		# just create a test suite and run them. The problem here is that
-		# test results are queued and printed at the very end so its
-		# difficult to know *where* a test failed (python gives a stack
-		# trace but printing the exception/failure immediately shows
-		# where in the debug logs something failed). More so if there are
-		# several test functions inside a single python file they run
-		# as a single test and it is difficult (again) to know where
-		# something failed.
+			with process_scope('class'):
+				result = runner.run(tests)
 
-		# Iterating through each python test file
-		for test in subtest:
-			limit_funcs = []
+			run += result.testsRun
+			failures += len(result.failures) + len(result.unexpectedSuccesses)
+			errors += len(result.errors)
+			skipped += len(result.skipped)
 
-			if ctx.args.sub_tests:
-				for i in ctx.args.sub_tests:
-					if len(i.split('.')) == 2:
-						limit_funcs.append(i.split('.')[1])
+	if not run and not skipped and not errors:
+		raise RuntimeError("No matching tests")
 
-			# Iterating through individual test functions inside a
-			# Test() class. Due to the nature of unittest we have
-			# to jump through some hoops to set up the test class
-			# only once by turning the enumeration into a list, then
-			# enumerating (again) to keep track of the index (just
-			# enumerating the test class doesn't allow len() because
-			# it is not a list).
-			tlist = list(enumerate(test))
-			for index, t in enumerate(tlist):
-				# enumerate is returning a tuple, index 1 is our
-				# actual object.
-				t = t[1]
+	rqueue.put(SimpleResult(run, failures, errors, skipped,
+						time.monotonic() - start))
 
-				func, file = str(t).split(' ')
-				#
-				# TODO: There may be a better way of doing this
-				# but stringifying the test class gives us a string:
-				# <function> (<file>.<class>)
-				#
-				file = file.strip('()').split('.')[0] + '.py'
+def select_tests(files, selectors):
+	# -S accepts a module or module.method.
+	modules = [f[:-3] for f in files if f.endswith('.py') and
+				(f.startswith('test') or f.endswith('test.py'))]
+	if not selectors:
+		return dict.fromkeys(modules)
 
-				# Create an empty result here in case the test fails
-				result = TestResult()
+	tests = {}
+	for selector in selectors.split(','):
+		name, _, method = selector.removesuffix('.py').partition('.')
+		if name in modules:
+			tests.setdefault(name, []).append(method)
 
-				try:
-					skip = len(limit_funcs) > 0 and func not in limit_funcs
-
-					# Set up class only on first test
-					if index == 0:
-						if not skip:
-							dbg("%s\n\t%s RUNNING" % (file, str(func)), end='')
-						t.setUpClass()
-					else:
-						if not skip:
-							dbg("\t%s RUNNING" % str(func), end='')
-
-					sys.__stdout__.flush()
-
-					name = os.path.basename(os.getcwd())
-
-					Process.write_separators(name, "\n====== %s:%s:%s ======\n\n" %
-									(name, file, func))
-
-					if not skip:
-						# Run test (setUp/tearDown run automatically)
-						result = t()
-
-					# Tear down class only on last test
-					if index == len(tlist) - 1:
-						t.tearDownClass()
-
-					if skip:
-						continue
-				except unittest.SkipTest as e:
-					result.skipped.append(t)
-				except Exception as e:
-					dbg('\n%s threw an uncaught exception:' % func)
-					traceback.print_exc(file=sys.__stdout__)
-
-				run += result.testsRun
-				errors += len(result.errors)
-				failures += len(result.failures)
-				skipped += len(result.skipped)
-
-				if len(result.skipped) > 0:
-					dbg(colored(" SKIPPED", "cyan"))
-				elif run == 0 or len(result.errors) > 0 or len(result.failures) > 0:
-					dbg(colored(" FAILED", "red"))
-					for e in result.errors:
-						dbg(e[1])
-					for f in result.failures:
-						dbg(f[1])
-				else:
-					dbg(colored(" PASSED", "green"))
-
-		# Prevents future test modules with the same name (e.g.
-		# connection_test.py) from being loaded from the cache
-		sys.modules.pop(module.__name__)
-
-	#
-	# The multiprocessing queue is picky with what objects it will serialize
-	# and send between processes. Because of this we put the important bits
-	# of the result into our own 'SimpleResult' tuple.
-	#
-	sresult = SimpleResult(run=run, failures=failures, errors=errors,
-				skipped=skipped, time=time.time() - start)
-	rqueue.put(sresult)
-
-	# This may not be required since we are manually popping sys.modules
-	importlib.invalidate_caches()
+	return tests
 
 def pre_test(ctx, test, copied):
 	'''
@@ -819,45 +748,20 @@ def pre_test(ctx, test, copied):
 
 	ctx.hw_config = ConfigParser()
 	ctx.hw_config.read(test + '/hw.conf')
-	#
-	# We have two types of test files: tests and everything else. Rather
-	# than require each test to specify the files needing to be copied to
-	# /tmp (previously 'tmpfs_extra_stuff'), we just copy everything which
-	# isn't a test. There is really no reason not to do this as any file
-	# present in a test directory should be needed by the test.
-	#
-	# All files
-	files = os.listdir(test)
-	# Tests (starts or ends with 'test')
-	subtests = [f for f in files if f.startswith('test') or \
-			os.path.splitext(f)[0].endswith('test')]
-	# Everything else (except .py files)
-	to_copy = [f for f in list(set(files) - set(subtests)) if not f.endswith('.py') \
-								and f != '__pycache__']
-	for f in to_copy:
+	files = sorted(os.listdir(test))
+	subtests = select_tests(files, ctx.args.sub_tests)
+	if not subtests:
+		raise RuntimeError("No tests to run")
+
+	for f in files:
+		if f.endswith('.py') or f == '__pycache__':
+			continue
+
 		if os.path.isdir(f):
 			shutil.copytree(f, '/tmp/' + f)
 		else:
 			shutil.copy(f, '/tmp')
 		copied.append(f)
-
-	# Prune down any subtests if needed
-	if ctx.args.sub_tests:
-		ctx.args.sub_tests = ctx.args.sub_tests.split(',')
-
-		to_run = [x.split('.')[0] for x in ctx.args.sub_tests]
-		pruned = []
-
-		for s in subtests:
-			no_ext = s
-			# Handle <file>.<test function> format
-			if '.' in s:
-				no_ext = s.split('.')[0]
-
-			if no_ext in to_run:
-				pruned.append(no_ext + '.py')
-
-		subtests = pruned
 
 	if ctx.args.log:
 		ctx.start_process(['iwmon', '--nowiphy'])
@@ -878,25 +782,15 @@ def pre_test(ctx, test, copied):
 
 	print(ctx)
 
-	sys.path.insert(1, test)
-
-	return sorted(subtests)
+	return subtests
 
 def post_test(ctx, to_copy):
-	'''
-		Remove copied files, and stop test processes.
-	'''
-	try:
-		for f in to_copy:
-			if os.path.isdir('/tmp/' + f):
-				shutil.rmtree('/tmp/' + f)
-			elif os.path.exists('/tmp/' + f):
-				os.remove('/tmp/' + f)
-
-	except Exception as e:
-		print("Exception thrown in post_test")
-	finally:
-		ctx.stop_test_processes()
+	ctx.stop_test_processes()
+	for f in to_copy:
+		if os.path.isdir('/tmp/' + f):
+			shutil.rmtree('/tmp/' + f)
+		elif os.path.exists('/tmp/' + f):
+			os.remove('/tmp/' + f)
 
 	if ctx.args.valgrind:
 		for f in os.listdir('/tmp'):
@@ -942,14 +836,14 @@ def print_results(results, max_timeout):
 		elif result.time == 0:
 			failed = "Exception"
 			passed = "Exception"
-			total_fail += result.errors
 		else:
 			failed = result.failures + result.errors
-			passed = result.run - failed
+			passed = max(0, result.run - failed - result.skipped)
 
 			total_pass += passed
-			total_fail += failed
-			total_skip += result.skipped
+
+		total_fail += result.errors + result.failures
+		total_skip += result.skipped
 
 		total_time += result.time
 
@@ -982,43 +876,49 @@ def worker_result(test, worker, rqueue):
 	dbg("\n%s: worker %s" % (test, reason))
 	return SimpleResult(run=0, failures=0, errors=1, skipped=0, time=0)
 
-def run_auto_tests(ctx, args):
-	tests = build_test_list(args)
+def run_worker(ctx, name, subtests, timeout):
+	# Inherit the test context and the D-Bus connections from pre_test().
+	mp = multiprocessing.get_context('fork')
+	rqueue = mp.Queue()
+	worker = mp.Process(target=start_test, args=(ctx, subtests, rqueue))
+	with process_scope('worker'):
+		worker.start()
+		worker.join(timeout * len(subtests))
+		if worker.is_alive():
+			worker.kill()
+			worker.join(5)
+			if worker.is_alive():
+				raise RuntimeError("Unable to stop %s" % name)
 
-	for test in tests:
+			return SimpleResult(0, 0, 1, 0, timeout)
+
+		return worker_result(name, worker, rqueue)
+
+def run_auto_tests(ctx, args):
+	for test in build_test_list(args):
+		name = os.path.basename(test)
+		# Only publish a successful result once cleanup has succeeded.
+		ctx.results[name] = SimpleResult(0, 0, 1, 0, 0)
 		copied = []
 		try:
-			subtests = pre_test(ctx, test, copied)
-
-			if len(subtests) < 1:
-				dbg("No tests to run")
-				sys.exit()
-
-			rqueue = multiprocessing.Queue()
-			p = multiprocessing.Process(target=start_test, args=(ctx, subtests, rqueue))
-			p.start()
-			# Rather than time each subtest we just time the total but
-			# multiply the default time by the number of tests being run.
-			p.join(int(args.timeout) * len(subtests))
-
-			if p.is_alive():
-				# Timeout
-				p.terminate()
-
-				ctx.results[os.path.basename(test)] = SimpleResult(run=0,
-								failures=0, errors=0,
-								skipped=0, time=int(args.timeout))
-			else:
-				name = os.path.basename(test)
-				ctx.results[name] = worker_result(name, p, rqueue)
-
-		except Exception as ex:
-			dbg("%s threw an uncaught exception" % test)
-			traceback.print_exc(file=sys.__stdout__)
-			ctx.results[os.path.basename(test)] = SimpleResult(run=0, failures=0,
-								errors=0, skipped=0, time=0)
+			with process_scope('fixtures'):
+				try:
+					subtests = pre_test(ctx, test, copied)
+				except Exception:
+					traceback.print_exc(file=sys.__stdout__)
+					continue
+				result = run_worker(ctx, name, subtests, int(args.timeout))
 		finally:
 			post_test(ctx, copied)
+
+			# The standalone runners are init. Reap adopted children
+			# after the fixture processes have been waited for.
+			if os.getpid() == 1:
+				with suppress(ChildProcessError):
+					while os.waitpid(-1, os.WNOHANG)[0]:
+						pass
+
+		ctx.results[name] = result
 
 def run_unit_tests(ctx, args):
 	os.chdir(args.testhome + '/unit')

@@ -29,6 +29,7 @@ DevInfo = namedtuple('DevInfo', 'target linkpath')
 
 mounts_common = [
 	MountInfo('sysfs', 'sysfs', '/sys', '', MS_NOSUID|MS_NOEXEC|MS_NODEV),
+	MountInfo('cgroup2', 'none', '/sys/fs/cgroup', '', 0),
 	MountInfo('proc', 'proc', '/proc', '', MS_NOSUID|MS_NOEXEC|MS_NODEV),
 	MountInfo('devpts', 'devpts', '/dev/pts', 'mode=0620', MS_NOSUID|MS_NOEXEC),
 	MountInfo('tmpfs', 'tmpfs', '/dev/shm', 'mode=1777',
