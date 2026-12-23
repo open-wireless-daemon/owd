@@ -15,6 +15,17 @@ from time import monotonic, sleep
 
 from runner import RunnerCoreArgParse
 
+def timeout(seconds):
+	"""Override the runner's timeout for one test method, in seconds."""
+	if not isinstance(seconds, int) or seconds <= 0:
+		raise ValueError("timeout must be a positive number of seconds")
+
+	def decorate(method):
+		method._test_timeout = seconds
+		return method
+
+	return decorate
+
 def _raise_error(error):
 	raise error
 

@@ -150,6 +150,11 @@ radios also use a separate network namespace. With --hw, the adapters
 stay in the guest's network namespace. Test methods in the same module
 share these resources.
 
+Each test method has 600 seconds to run, including setUp and tearDown.
+To set a different limit, import timeout from utils and decorate the
+method with e.g. @timeout(30). If a test times out, the runner stops
+the current module and continues with the next one.
+
 To run all automated tests:
 
 	$ cd <iwd>/tools

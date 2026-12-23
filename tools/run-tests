@@ -17,7 +17,7 @@ from prettytable import PrettyTable
 from termcolor import colored
 from glob import glob
 from collections import namedtuple
-from queue import Empty
+from multiprocessing.connection import wait
 import dbus.mainloop.glib
 
 from runner import Runner
@@ -36,8 +36,8 @@ def dbg(*s, **kwargs):
 
 def write_results(file, results):
 	with open(file, 'w') as f:
-		for test, results in results.items():
-			if results.failures != 0 or results.errors != 0:
+		for test, r in results.items():
+			if r.failures or r.errors or r.timeouts:
 				f.write('%s:FAIL\n' % test)
 			else:
 				f.write('%s:PASS\n' % test)
@@ -49,7 +49,7 @@ def exit_vm():
 			p.kill()
 
 		if config.ctx and config.ctx.results:
-			success = print_results(config.ctx.results, int(config.ctx.args.timeout))
+			success = print_results(config.ctx.results)
 
 			if config.ctx.args.result:
 				write_results(config.ctx.args.result, config.ctx.results)
@@ -614,10 +614,14 @@ def build_test_list(args):
 
 	return sorted(tests)
 
-SimpleResult = namedtuple('SimpleResult', 'run failures errors skipped time')
+SimpleResult = namedtuple('SimpleResult',
+		'passed failures errors skipped time timeouts', defaults=(0,))
 
 class TestResult(unittest.TextTestResult):
 	def startTest(self, test):
+		method = getattr(test, test._testMethodName)
+		limit = getattr(method, '_test_timeout', None)
+		config.ctx.progress.send((test.id(), limit))
 		super().startTest(test)
 		Process.write_separators(os.path.basename(os.getcwd()),
 						"\n====== %s ======\n\n" % test.id())
@@ -627,6 +631,7 @@ class TestResult(unittest.TextTestResult):
 	def stopTest(self, test):
 		self.cleanup.close()
 		super().stopTest(test)
+		config.ctx.progress.send((None, None))
 
 def start_test(name, methods):
 	sys.path.insert(1, os.getcwd())
@@ -653,7 +658,8 @@ def start_test(name, methods):
 		errors += len(result.errors)
 		skipped += len(result.skipped)
 
-	return SimpleResult(run, failures, errors, skipped,
+	passed = max(0, run - failures - errors - skipped)
+	return SimpleResult(passed, failures, errors, skipped,
 						time.monotonic() - start)
 
 def select_tests(files, selectors):
@@ -737,7 +743,7 @@ def post_test(ctx):
 				dbg(result)
 				dbg("\n")
 
-def print_results(results, max_timeout):
+def print_results(results):
 	table = PrettyTable(['Test', colored('Passed', 'green'), colored('Failed', 'red'), \
 				colored('Skipped', 'cyan'), colored('Time', 'yellow')])
 
@@ -747,20 +753,18 @@ def print_results(results, max_timeout):
 	total_time = 0
 
 	for test, result in results.items():
-
-		if result.time == max_timeout:
+		failed = result.failures + result.errors + result.timeouts
+		total_fail += failed
+		if result.timeouts and not result.passed:
 			failed = "Timed out"
 			passed = "Timed out"
 		elif result.time == 0:
 			failed = "Exception"
 			passed = "Exception"
 		else:
-			failed = result.failures + result.errors
-			passed = max(0, result.run - failed - result.skipped)
-
+			passed = result.passed
 			total_pass += passed
 
-		total_fail += result.errors + result.failures
 		total_skip += result.skipped
 
 		total_time += result.time
@@ -779,22 +783,51 @@ def print_results(results, max_timeout):
 
 	return total_fail == 0
 
-def worker_result(test, worker, rqueue):
+def wait_for_worker(name, worker, progress, timeout):
+	# Keep the timer in the parent in case the worker blocks in C.
+	# Use the default during module and class setup and teardown.
+	start = time.monotonic()
+	test = result = None
+	limit = timeout
+	while True:
+		ready = wait([progress, worker.sentinel], limit)
+		if progress not in ready:
+			if worker.sentinel in ready:
+				worker.join()
+			break
+
+		message = progress.recv()
+		if isinstance(message, SimpleResult):
+			result = message
+			worker.join(timeout)
+			break
+
+		test, override = message
+		limit = override or timeout
+
+	if worker.is_alive():
+		dbg("%s: timed out after %ds" % (test or name, limit))
+		worker.kill()
+		worker.join(5)
+		if worker.is_alive():
+			raise RuntimeError("Unable to stop %s" % name)
+
+		return SimpleResult(0, 0, 0, 0, time.monotonic() - start, 1)
+
 	if worker.exitcode < 0:
 		reason = "killed by signal %d" % -worker.exitcode
 	elif worker.exitcode:
 		reason = "exited with status %d" % worker.exitcode
+	elif result is not None:
+		return result
 	else:
-		# A normal exit flushes the queue before join() returns.
-		try:
-			return rqueue.get_nowait()
-		except Empty:
-			reason = "exited without a result"
+		reason = "exited without a result"
 
-	dbg("\n%s: worker %s" % (test, reason))
-	return SimpleResult(run=0, failures=0, errors=1, skipped=0, time=0)
+	dbg("\n%s: worker %s" % (name, reason))
+	return SimpleResult(0, 0, 1, 0, 0)
 
-def run_module(ctx, test, module, methods, rqueue):
+def run_module(ctx, test, module, methods, progress):
+	ctx.progress = progress
 	runner.prepare_autotest(test)
 	config.hwsim = importlib.import_module('hwsim')
 	config.hostapd = importlib.import_module('hostapd')
@@ -815,28 +848,18 @@ def run_module(ctx, test, module, methods, rqueue):
 	finally:
 		post_test(ctx)
 
-	rqueue.put(result)
+	progress.send(result)
 
-def run_worker(ctx, test, module, methods, deadline):
+def run_worker(ctx, test, module, methods):
 	name = os.path.basename(test) + '/' + module
 	dbg("\nStarting %s" % colored(name, "white", attrs=['bold']))
 	mp = multiprocessing.get_context('fork')
-	rqueue = mp.Queue()
+	reader, writer = mp.Pipe(duplex=False)
 	worker = mp.Process(target=run_module,
-				args=(ctx, test, module, methods, rqueue))
-	with process_scope('worker'):
+				args=(ctx, test, module, methods, writer))
+	with reader, writer, process_scope('worker'):
 		worker.start()
-		worker.join(max(0, deadline - time.monotonic()))
-		if worker.is_alive():
-			dbg("%s: worker timed out" % name)
-			worker.kill()
-			worker.join(5)
-			if worker.is_alive():
-				raise RuntimeError("Unable to stop %s" % name)
-
-			return None
-
-		return worker_result(name, worker, rqueue)
+		return wait_for_worker(name, worker, reader, ctx.args.timeout)
 
 def run_auto_tests(ctx, args):
 	# Each module starts its own iwmon, appending to the same file.
@@ -853,15 +876,10 @@ def run_auto_tests(ctx, args):
 			dbg(e)
 			continue
 
-		# Keep the directory's time budget. Some modules take longer
-		# than the per-module average.
 		modules = select_tests(files, args.sub_tests)
-		timeout = int(args.timeout)
-		deadline = time.monotonic() + timeout * len(modules)
 		results = []
 		for module, methods in modules.items():
-			result = run_worker(ctx, test, module, methods,
-								deadline)
+			results.append(run_worker(ctx, test, module, methods))
 
 			# Reap adopted children when running as init.
 			if os.getpid() == 1:
@@ -869,14 +887,8 @@ def run_auto_tests(ctx, args):
 					while os.waitpid(-1, os.WNOHANG)[0]:
 						pass
 
-			if result is None:
-				results.append(SimpleResult(0, 0, 1, 0,
-								timeout))
-				break
-
-			results.append(result)
-
-		if not any(r.run or r.skipped or r.errors for r in results):
+		if not any(r.passed or r.failures or r.errors or r.skipped
+						or r.timeouts for r in results):
 			dbg("%s: no matching tests" % name)
 			continue
 

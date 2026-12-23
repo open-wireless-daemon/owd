@@ -161,7 +161,7 @@ def main():
         (logs / 'processes').mkdir()
         command = [python, '-u', os.environ['CI_INTEGRATION_RUNNER'],
                    '--testhome', str(tree), '--autotests', 'test*',
-                   '--timeout', '240',
+                   '--timeout', '600',
                    '--log', str(logs / 'processes'),
                    '--result', str(logs / 'results.txt')]
         if run(command, logs / 'console.log', cwd=tree, deadline=deadline,
