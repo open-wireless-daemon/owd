@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <arpa/inet.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -379,7 +380,7 @@ static bool resolvconf_invoke(const char *ifname, const char *type,
 {
 	FILE *resolvconf;
 	L_AUTO_FREE_VAR(char *, cmd) = NULL;
-	int error;
+	int status;
 
 	if (content) {
 		cmd = l_strdup_printf("%s -a %s.%s", resolvconf_path,
@@ -401,15 +402,18 @@ static bool resolvconf_invoke(const char *ifname, const char *type,
 		l_error("resolve: Failed to print into %s stdin.",
 							resolvconf_path);
 
-	error = pclose(resolvconf);
-	if (error < 0)
+	status = pclose(resolvconf);
+	if (status < 0)
 		l_error("resolve: Failed to close pipe to %s (%s).",
 					resolvconf_path, strerror(errno));
-	else if (error > 0)
+	else if (WIFEXITED(status) && WEXITSTATUS(status))
 		l_info("resolve: %s exited with status (%d).", resolvconf_path,
-									error);
+							WEXITSTATUS(status));
+	else if (WIFSIGNALED(status))
+		l_info("resolve: %s terminated by signal (%d).",
+					resolvconf_path, WTERMSIG(status));
 
-	return !error;
+	return !status;
 }
 
 struct resolvconf {
