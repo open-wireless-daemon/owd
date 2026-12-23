@@ -1,0 +1,78 @@
+Continuous integration
+**********************
+
+GitHub Actions tests OWD and ELL together on branch pushes and pull
+requests.  By default, each repository tests against the other project's
+master branch.
+
+To select a different revision of the other project, choose "Run workflow"
+in the Actions tab and enter a branch, tag, commit ID or refs/pull/N/head.
+Reruns use the original pair of commits and fail if either is unavailable.
+
+
+Test coverage
+=============
+
+On pushes and pull requests, the lint job runs gitlint and checkpatch
+on each new commit, including merges.  It also checks the full diff
+and the CI scripts.
+
+Each test job boots a NixOS VM under QEMU.  Unit tests run "make check"
+in both trees, passing --all to each test program.  Integration tests
+run OWD's autotests/test* suites using tools/run-tests, mac80211_hwsim
+and a pair of virtual Ethernet interfaces.
+
+	Architecture	Build				Tests	Kernels
+	x86_64		GCC, glibc			Both	All
+	x86_64		Clang, glibc			Both	Latest
+	x86_64		GCC, musl			Both	Latest
+	x86_64		Clang, glibc, ASan and UBSan	Unit	Latest
+	aarch64		GCC, glibc			Unit	Latest
+
+"Latest" is the newest kernel listed in .github/nix/kernels.json.
+
+
+Test results
+============
+
+Skipped tests, incomplete results, sanitizer errors and iwd crashes
+fail the job.  Kernel warnings appear in the job summary for review.
+
+The logs-<job>-attempt-<number> artifact lists the commit IDs in
+revisions.txt and the test configuration in profile.txt.  See build.log
+for build failures and driver.log for VM output.  Guest logs are in
+test-logs/logs/.
+
+	journal.log	Guest journal, including kernel warnings
+	ell/ and owd/	Unit test logs
+	results.txt	Integration test results by suite
+	console.log	Integration test output
+	processes/	Individual process logs
+
+
+Running the tests locally
+=========================
+
+The tests require a Linux host with Nix and access to KVM.  Run these
+commands from the directory containing the owd and ell checkouts.
+
+	$ nix build --file owd/.github/nix driver \
+		--argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell" \
+		--out-link ci-driver
+	$ mkdir -p ci-logs
+	$ ./ci-driver/bin/nixos-test-driver -o "$PWD/ci-logs"
+
+This runs the unit tests with GCC and glibc on the host architecture.
+Local builds include uncommitted changes.  To reproduce an ELL job,
+use ell/.github/nix in place of owd/.github/nix.
+
+The nix build command accepts the following options.
+
+	Integration tests	--argstr suite integration
+	Linux 6.1		--argstr series 6.1
+	Clang			--argstr cc clang
+	musl			--argstr libc musl
+	ASan and UBSan		--argstr cc clang --arg sanitizers true
+
+To build either project without running tests, replace driver with owd
+or ell.

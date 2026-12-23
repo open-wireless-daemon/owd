@@ -1,0 +1,197 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ell_ref:
+        description: ELL branch, tag, commit, or refs/pull/N/head
+        default: master
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CI_PROJECT: owd
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  resolve:
+    name: Resolve source revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      owd_sha: ${{ steps.revisions.outputs.owd_sha }}
+      ell_sha: ${{ steps.revisions.outputs.ell_sha }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out OWD under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ env.CI_PROJECT }}
+          persist-credentials: false
+      - name: Resolve ELL revision
+        if: github.run_attempt == 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-wireless-daemon/ell
+          ref: ${{ inputs.ell_ref || 'master' }}
+          path: ell
+          persist-credentials: false
+      # Full reruns can delete artifacts. The first attempt's step names
+      # survive, including the two validated SHAs in the upload step below.
+      - name: Restore original source revisions
+        if: github.run_attempt != 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh api --paginate "$run/attempts/1/jobs" --jq '
+            .jobs[].steps[]? | select(.conclusion == "success") |
+            .name | capture("^Pin OWD (?<owd>[0-9a-f]{40}) and ELL (?<ell>[0-9a-f]{40})$") |
+            "owd_sha=\(.owd)\nell_sha=\(.ell)"
+          ' > source-revisions.txt
+      - name: Verify and export source revisions
+        id: revisions
+        run: bash "$CI_PROJECT/.github/scripts/revisions.sh" "$CI_PROJECT"
+      - name: Pin OWD ${{ steps.revisions.outputs.owd_sha }} and ELL ${{ steps.revisions.outputs.ell_sha }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: source-revisions-attempt-${{ github.run_attempt }}
+          path: source-revisions.txt
+          if-no-files-found: error
+          retention-days: 31
+      - name: Generate coverage matrix
+        id: matrix
+        run: |
+          matrix=$(python3 "$CI_PROJECT/.github/scripts/ci-matrix.py")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  lint:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.33.1/install
+          install_sha256: 2bbe0d388d1bee5ee60ed67b844f428b6031a1b7c42d7d03319ad7133867290d
+      - name: Check new commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          nix-shell .github/nix/lint.nix --run '
+            set -e
+            bash .github/scripts/lint.sh
+            actionlint
+            shellcheck .github/scripts/*.sh
+          '
+          python3 -B -m unittest discover -s .github/nix -p 'test_*.py'
+
+  test:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    concurrency:
+      group: ${{ github.workflow }}-${{ needs.resolve.outputs.owd_sha }}-${{ needs.resolve.outputs.ell_sha }}-${{ matrix.id }}
+      cancel-in-progress: false
+    env:
+      OWD_SHA: ${{ needs.resolve.outputs.owd_sha }}
+      ELL_SHA: ${{ needs.resolve.outputs.ell_sha }}
+      CI_PROFILE: ${{ matrix.id }}
+      CI_CC: ${{ matrix.cc }}
+      CI_LIBC: ${{ matrix.libc }}
+      CI_ARCH: ${{ matrix.arch }}
+      CI_SANITIZERS: ${{ matrix.sanitizers }}
+      CI_SERIES: ${{ matrix.series }}
+      CI_SUITE: ${{ matrix.suite }}
+    steps:
+      - name: Check out OWD
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.OWD_SHA }}
+          path: owd
+          persist-credentials: false
+      - name: Check out ELL
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-wireless-daemon/ell
+          ref: ${{ env.ELL_SHA }}
+          path: ell
+          persist-credentials: false
+      - name: Install pinned Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.33.1/install
+          install_sha256: 2bbe0d388d1bee5ee60ed67b844f428b6031a1b7c42d7d03319ad7133867290d
+      - name: Record inputs
+        run: |
+          mkdir -p .ci-logs
+          test "$(git -C owd rev-parse HEAD)" = "$OWD_SHA"
+          test "$(git -C ell rev-parse HEAD)" = "$ELL_SHA"
+          printf 'owd %s\nell %s\n' "$OWD_SHA" "$ELL_SHA" | tee .ci-logs/revisions.txt
+          cp "$CI_PROJECT/.github/nix/"*.json .ci-logs/
+          printf '%s\n' "$CI_PROFILE" | tee .ci-logs/profile.txt
+          cat .ci-logs/{revisions,profile}.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Fetch pinned Hestia binary
+        id: hestia
+        continue-on-error: true
+        run: |
+          binary=$(nix eval --raw --file "$CI_PROJECT/.github/nix/hestia.nix")
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+      - name: Share local Nix builds
+        id: cache
+        if: steps.hestia.outputs.binary != ''
+        continue-on-error: true
+        uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          binary: ${{ steps.hestia.outputs.binary }}
+          upstream-cache-filter: true
+      - name: Build declared test environment
+        run: bash "$CI_PROJECT/.github/scripts/build.sh"
+      # Publish builds for other jobs before the VM starts.
+      - name: Upload local Nix builds
+        if: steps.cache.outcome == 'success'
+        continue-on-error: true
+        run: hestia drain --socket "$HESTIA_SOCKET"
+      - name: Run test suites in the VM
+        id: vm
+        run: |
+          .ci-driver/bin/nixos-test-driver -o "$PWD/.ci-logs" \
+            --junit-xml "$PWD/.ci-logs/junit.xml" 2>&1 |
+            tee .ci-logs/driver.log
+      - name: Summarize kernel warnings
+        if: always() && steps.vm.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          python3 "$CI_PROJECT/.github/scripts/kernel-warnings.py" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save build and test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: logs-${{ matrix.id }}-attempt-${{ github.run_attempt }}
+          retention-days: 14
+          include-hidden-files: true
+          if-no-files-found: error
+          path: .ci-logs/
