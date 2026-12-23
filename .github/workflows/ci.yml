@@ -10,8 +10,6 @@ on:
         description: ELL branch, tag, commit, or refs/pull/N/head
         default: master
         type: string
-  schedule:
-    - cron: '23 6 * * 1'
 
 permissions:
   contents: read
@@ -148,13 +146,7 @@ jobs:
           install_url: https://releases.nixos.org/nix/nix-2.33.1/install
           install_sha256: 2bbe0d388d1bee5ee60ed67b844f428b6031a1b7c42d7d03319ad7133867290d
       - name: Record inputs
-        id: inputs
-        env:
-          CI_HASH: >-
-            ${{ hashFiles(format('{0}/.github/nix/**', env.CI_PROJECT),
-                         format('{0}/.github/scripts/**', env.CI_PROJECT)) }}
         run: |
-          : "${CI_HASH:?Missing CI definition hash}"
           mkdir -p .ci-logs
           test "$(git -C owd rev-parse HEAD)" = "$OWD_SHA"
           test "$(git -C ell rev-parse HEAD)" = "$ELL_SHA"
@@ -162,29 +154,27 @@ jobs:
           cp "$CI_PROJECT/.github/nix/"*.json .ci-logs/
           printf '%s\n' "$CI_PROFILE" | tee .ci-logs/profile.txt
           cat .ci-logs/{revisions,profile}.txt >> "$GITHUB_STEP_SUMMARY"
-          echo "prefix=nix-local-$CI_PROFILE-$CI_HASH-" >> "$GITHUB_OUTPUT"
-      - name: Restore local Nix builds
+      - name: Fetch pinned Hestia binary
+        id: hestia
+        continue-on-error: true
+        run: |
+          binary=$(nix eval --raw --file "$CI_PROJECT/.github/nix/hestia.nix")
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+      - name: Share local Nix builds
         id: cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.hestia.outputs.binary != ''
+        continue-on-error: true
+        uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
         with:
-          path: .ci-cache
-          key: ${{ steps.inputs.outputs.prefix }}${{ env.OWD_SHA }}-${{ env.ELL_SHA }}
-          restore-keys: ${{ steps.inputs.outputs.prefix }}
+          binary: ${{ steps.hestia.outputs.binary }}
+          upstream-cache-filter: true
       - name: Build declared test environment
         run: bash "$CI_PROJECT/.github/scripts/build.sh"
-      # Save successful builds even when the subsequent tests find a bug.
-      - name: Export local Nix builds
-        id: export
-        if: steps.cache.outputs.cache-hit != 'true'
+      # Publish builds for other jobs before the VM starts.
+      - name: Upload local Nix builds
+        if: steps.cache.outcome == 'success'
         continue-on-error: true
-        run: python3 "$CI_PROJECT/.github/scripts/export-builds.py"
-      - name: Save local Nix builds
-        if: steps.export.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .ci-cache
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+        run: hestia drain --socket "$HESTIA_SOCKET"
       - name: Run test suites in the VM
         id: vm
         run: |

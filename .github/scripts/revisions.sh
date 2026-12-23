@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Only the first attempt has a checkout of the companion's moving ref.
-# Later attempts must use the original artifact, even if the ref moved.
+# Reruns get both commit IDs from the first attempt's job history.
 if [[ $GITHUB_RUN_ATTEMPT == 1 ]]; then
 	for project in owd ell; do
 		sha=$(git -C "$project" rev-parse HEAD)

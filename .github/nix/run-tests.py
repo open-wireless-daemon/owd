@@ -60,19 +60,23 @@ def check_unit(tree):
     if not expected:
         return ['No unit tests selected']
     for test in expected:
-        path = tree / (test + '.log')
-        if not path.exists():
+        log = tree / (test + '.log')
+        if not log.is_file():
             errors.append(f'Missing unit log: {test}')
-            continue
-        log = path.read_text(errors='replace')
-        results = re.findall(r'^(?:not )?ok\s+\d+\b.*$', log, re.M)
-        plans = re.findall(r'^1\.\.(\d+)\s*$', log, re.M)
-        if len(plans) != 1 or not results or int(plans[0]) != len(results):
-            errors.append(f'Incomplete TAP: {test}')
-        if re.search(r'^not ok\b|#\s*(SKIP|TODO)\b', log, re.M | re.I):
-            errors.append(f'Failed or skipped test: {test}')
-        if SANITIZER.search(log):
+        elif SANITIZER.search(log.read_text(errors='replace')):
             errors.append(f'Sanitizer diagnostic: {test}')
+
+        trs = tree / (test + '.trs')
+        if not trs.is_file():
+            errors.append(f'Missing unit results: {test}')
+            continue
+        # Automake can report an overall PASS despite skipped cases.
+        lines = trs.read_text(errors='replace').splitlines()
+        summary = [s for s in lines if s.startswith(':global-test-result:')]
+        cases = {s for s in lines if s.startswith(':test-result:')}
+        if (summary != [':global-test-result: PASS'] or
+                cases != {':test-result: PASS'}):
+            errors.append(f'Failed, skipped or incomplete test: {test}')
     return errors
 
 

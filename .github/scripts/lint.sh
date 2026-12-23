@@ -26,13 +26,13 @@ check_patch()
 }
 
 status=0
+gitlint --ignore-stdin --commits "$base..$head" || status=1
 git diff --check "$base...$head" || status=1
 # The final diff also includes changes introduced while merging.
 git diff --no-ext-diff --no-renames "$base...$head" |
 	check_patch || status=1
 for commit in $(git rev-list --reverse "$base..$head"); do
 	git show -s --format='%h %s' "$commit"
-	gitlint --ignore-stdin --commit "$commit" || status=1
 	if git show -s --format=%B "$commit" | grep -qi '^Signed-off-by:'; then
 		echo 'Signed-off-by trailers are not used here; see HACKING.'
 		status=1

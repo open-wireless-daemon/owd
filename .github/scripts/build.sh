@@ -1,14 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ -f .ci-cache/local.nar ]]; then
-	# Import local outputs only after fetching their public dependencies.
-	if ! nix copy --from https://cache.nixos.org --stdin < .ci-cache/public-paths ||
-			! nix-store --import < .ci-cache/local.nar; then
-		echo "::warning::Could not restore local builds. Rebuilding."
-	fi
-fi
-
 nix_args=(
 	--file "$CI_PROJECT/.github/nix"
 	--argstr owdSrc "$PWD/owd" --argstr ellSrc "$PWD/ell"
