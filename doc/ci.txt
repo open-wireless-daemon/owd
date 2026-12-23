@@ -65,6 +65,8 @@ veth pair for the wired tests. Its network devices are managed by the tests.
 
 The environment supplies Python 3.12, a controlling terminal, and a headless
 phonesim wrapper. Each suite announces its start on the VM console.
+At the two-hour deadline the wrapper kills the active command's process
+group, including test workers.
 Result checks reject incomplete runs, exceptions, failed or skipped tests,
 sanitizer diagnostics and IWD crash reports, including failures the
 runner labels PASS.
@@ -94,12 +96,16 @@ GitHub caches local build outputs before tests run. For paths signed by
 cache.nixos.org, the cache stores only the prerequisite path names.
 .github/scripts/build.sh fetches those dependencies, imports local outputs
 and builds the driver. A job can reuse builds from another source pair
-only for the same profile, Nix definitions and CI scripts.
+only for the same profile, Nix definitions and CI scripts. A failed cache
+export or upload does not prevent the VM tests from running.
 
 Each attempt uploads build and VM logs, the guest journal, per-test
 results, source SHAs, dependency pins and a Nix closure manifest. Log
 artifacts are retained for 14 days. Runs are public. GitHub may require
 sign-in to view logs or download artifacts.
+
+The job summary groups kernel warnings by source location. These reports
+are informational. Full traces are in the guest journal or driver log.
 
 Lint runs independently on pushes and PRs. Pinned gitlint and Linux
 checkpatch check every commit, including merges, and the complete branch

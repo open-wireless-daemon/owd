@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Execute the test suites; reject false passes without changing the harness."""
-from contextlib import nullcontext
+from contextlib import ExitStack, suppress
 from pathlib import Path
 import os
 import re
-import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -19,27 +19,38 @@ IWD_CRASH = re.compile(r'Aborting \(signal \d+\) \[|\+{8} backtrace \+{8}')
 
 
 def run(command, log, cwd=None, *, deadline=None, terminal=False):
-    if terminal:
-        # The harness needs a controlling terminal. Let script(1) record the
-        # transcript and stream it to the NixOS driver's serial port (stderr).
-        command = ['script', '-qefc', 'exec ' + shlex.join(command), str(log)]
-        destination = nullcontext(sys.stderr)
-    else:
-        destination = log.open('w')
+    with ExitStack() as stack:
+        if terminal:
+            # The harness claims stdin with TIOCSCTTY. Run it directly so
+            # its process group is the one we can kill on timeout.
+            master, stdin = os.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, stdin)
+            # The NixOS driver streams stderr over its serial port.
+            tee = stack.enter_context(subprocess.Popen(
+                ['tee', str(log)], stdin=subprocess.PIPE, stdout=sys.stderr))
+            output = tee.stdin
+        else:
+            stdin = subprocess.DEVNULL
+            output = stack.enter_context(log.open('wb'))
 
-    with destination as output:
-        try:
-            # Do not let script(1) read the VM driver's control terminal.
-            timeout = None if deadline is None else deadline - time.monotonic()
-            result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
-                                    stdout=output, stderr=subprocess.STDOUT,
-                                    timeout=timeout)
-            status = result.returncode
-        except subprocess.TimeoutExpired:
-            output.write('\nCI timeout\n')
-            status = 124
-    if not terminal:
-        print(log.read_text(errors='replace'), flush=True)
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            output.write(b'CI timeout\n')
+            return 124
+        with subprocess.Popen(command, cwd=cwd, stdin=stdin, stdout=output,
+                              stderr=subprocess.STDOUT,
+                              start_new_session=True) as process:
+            try:
+                status = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                output.write(b'\nCI timeout\n')
+                status = 124
+    if terminal:
+        return status or tee.returncode
+    print(log.read_text(errors='replace'), flush=True)
     return status
 
 
@@ -144,7 +155,7 @@ def main():
         if not expected:
             errors.append('No integration suites selected')
         (logs / 'processes').mkdir()
-        command = [python, os.environ['CI_INTEGRATION_RUNNER'],
+        command = [python, '-u', os.environ['CI_INTEGRATION_RUNNER'],
                    '--testhome', str(tree), '--autotests', 'test*',
                    '--timeout', '240',
                    '--log', str(logs / 'processes'),

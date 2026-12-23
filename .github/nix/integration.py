@@ -17,7 +17,7 @@ def main():
 
     args = runner.RunnerCoreArgParse().parse_args()
     # Reuse the harness setup, execution, cleanup and result reporting. NixOS
-    # already mounted the guest filesystems; script(1) supplies its terminal.
+    # already mounted the guest filesystems. The CI wrapper supplies a PTY.
     runner.Runner = lambda: GuestRunner(args)
     runpy.run_path(str(tools / 'run-tests'), run_name='__main__')
 
