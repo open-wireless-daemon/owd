@@ -464,30 +464,20 @@ example, some adapters cannot go into AP mode, or use certain channels. If your
 test expects these features and the adapters do not support them, the test will
 fail in sometimes unexpected ways.
 
-Using the 'shell' feature
----------------------------
+Starting a shell
+----------------
 
-The --shell,-s flag allows you to boot into a shell inside the test-runner VM.
-If this flag is used the python test will not actually run, only the environment
-will be setup. Tis is useful for diagnosing issues with a particular test
-quickly without having to modify the python test and restart the VM. The shell
-flag is meant to be used in conjunction with --autotest,-A. If no specific test
-is specified test-runner will default to the 'shell' test, which is just an
-empty test with one adapter.
+The --start,-s option runs the given program inside the test environment
+instead of the tests. Use it to get an interactive shell:
 
-Using the shell with real hardware (--hw flag) is even more powerful. If your
-system is setup for USB/PCI passthrough you can expose physical network cards
-in the VM and use them in the shell sandbox. This allows you to try out
-different kernels in the VM very quickly (no reboots/swapping out kernels on
-the host system).
+	$ sudo ./test-runner -k <kernel> --start /bin/bash
 
-Here are some examples of --shell usage:
+The program is started without arguments. The system D-Bus is running and the
+IWD build directories are in PATH, but no radios are created and no hostapd or
+IWD instances are started. The -A and -S options have no effect.
 
-Setup environment for 'testWPA' and boot into shell:
-./test-runner -k <kernel> -A testWPA --shell
+Combine it with --hw to use physical adapters from the shell. If your system is
+setup for USB/PCI passthrough, this allows you to try out different kernels in
+the VM very quickly (no reboots/swapping out kernels on the host system):
 
-Boot directly into 'shell' test (sandbox):
-./test-runner -k <kernel> --shell
-
-Use hardware passthrough:
-./test-runner -k <kernel> --hw <hw.conf> --shell
+	$ sudo ./test-runner -k <kernel> --hw <hw.conf> --start /bin/bash
