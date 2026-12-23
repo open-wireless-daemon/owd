@@ -196,9 +196,6 @@ class Rule(HwsimDBusAbstract):
 
         self._wait_for_async_op()
 
-    def __del__(self):
-        self.remove()
-
     def __str__(self, prefix = ''):
         return prefix + 'Rule: ' + self.path + '\n' + \
                prefix + '\tSource:\t\t' + self.source + '\n' + \
