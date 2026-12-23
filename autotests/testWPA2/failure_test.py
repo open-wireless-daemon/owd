@@ -36,7 +36,7 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_deauth_after_connection(self):
-        wd = IWD(True)
+        wd = IWD(True, iwd_storage_dir='/tmp/deauth')
         hostapd = HostapdCLI(config="ssidWPA2.conf")
 
         psk_agent = PSKAgent("secret123")
@@ -63,14 +63,6 @@ class Test(unittest.TestCase):
         device.wait_for_event("disconnected")
 
         wd.unregister_psk_agent(psk_agent)
-
-    @classmethod
-    def setUpClass(cls):
-        pass
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
 
 if __name__ == '__main__':
     unittest.main(exit=True)
