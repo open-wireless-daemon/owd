@@ -60,6 +60,7 @@
 #define DPP_FRAME_MAX_RETRIES 5
 #define DPP_FRAME_RETRY_TIMEOUT 1
 #define DPP_AUTH_PROTO_TIMEOUT 10
+#define DPP_CONNECT_SCAN_TIMEOUT 30
 #define DPP_PKEX_PROTO_TIMEOUT 120
 #define DPP_PKEX_PROTO_PER_FREQ_TIMEOUT 10
 
@@ -1158,6 +1159,7 @@ static void dpp_handle_config_response_frame(const struct mmpdu_header *frame,
 						dpp_scan_destroy);
 		if (dpp->connect_scan_id) {
 			dpp->config = config;
+			dpp_reset_protocol_timer(dpp, DPP_CONNECT_SCAN_TIMEOUT);
 			return;
 		}
 	}
