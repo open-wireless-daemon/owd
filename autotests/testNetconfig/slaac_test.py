@@ -80,22 +80,12 @@ class Test(unittest.TestCase):
         self.maxDiff = None
         self.assertEqual(expected_routes6, set(testutil.get_routes6(ifname)))
 
-        rclog = open('/tmp/resolvconf.log', 'r')
-        entries = [l.strip() for l in rclog.readlines()[-7:]]
-        rclog.close()
-        expected_rclog = [
-            '-a %s.dns' % (ifname,),
-            'nameserver 192.168.1.2',
-            'nameserver 3ffe:501:ffff:100::10',
-            'nameserver 3ffe:501:ffff:100::50',
-            '-a %s.domain' % (ifname,),
-            'search test1',
-            'search test2'
-        ]
-
-        for line in expected_rclog:
-            self.assertIn(line, entries)
-            expected_rclog.remove(line)
+        self.assertEqual({
+            ifname + '.dns': ['nameserver 192.168.1.2',
+                              'nameserver 3ffe:501:ffff:100::10',
+                              'nameserver 3ffe:501:ffff:100::50'],
+            ifname + '.domain': ['search test1', 'search test2'],
+        }, testutil.get_resolvconf_entries())
 
         device.disconnect()
         condition = 'not obj.connected'

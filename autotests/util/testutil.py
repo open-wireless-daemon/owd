@@ -294,3 +294,18 @@ def get_routes6(ifname=None):
         if gw == b'\0' * 16:
             gw = None
         yield RouteInfo(dst, plen, gw, int(flags, 16) & 0xf, route_ifname)
+
+def get_resolvconf_entries():
+    # Each resolvconf invocation replaces or removes only its own key.
+    entries = {}
+    with open('/tmp/resolvconf.log') as rclog:
+        for line in rclog.read().splitlines():
+            if line.startswith('-a '):
+                key = line[3:]
+                entries[key] = []
+            elif line.startswith('-d '):
+                entries.pop(line[3:], None)
+            else:
+                entries[key].append(line)
+
+    return entries
