@@ -80,15 +80,24 @@ class Test(unittest.TestCase):
         self.maxDiff = None
         self.assertEqual(expected_routes6, set(testutil.get_routes6(ifname)))
 
-        rclog = open('/tmp/resolvconf.log', 'r')
-        entries = rclog.readlines()
-        rclog.close()
-        expected_rclog = ['-a %s.dns\n' % (ifname,), 'nameserver 192.168.1.2\n',
-                'nameserver 3ffe:501:ffff:100::2\n',
-                '-a %s.domain\n' % (ifname,), 'search test1\n', 'search test2\n']
-        # Every resolvconf -a run overwrites the previous settings.  Check the last six lines
-        # of our log since we care about the end result here.
-        self.assertEqual(expected_rclog, entries[-6:])
+        # A late DHCP reply can replace the DNS servers without changing
+        # the search domains. Check the final contents of each resolvconf key.
+        entries = {}
+        with open('/tmp/resolvconf.log') as rclog:
+            for line in rclog.read().splitlines():
+                if line.startswith('-a '):
+                    key = line[3:]
+                    entries[key] = []
+                elif line.startswith('-d '):
+                    entries.pop(line[3:], None)
+                else:
+                    entries[key].append(line)
+
+        self.assertEqual({
+            ifname + '.dns': ['nameserver 192.168.1.2',
+                              'nameserver 3ffe:501:ffff:100::2'],
+            ifname + '.domain': ['search test1', 'search test2'],
+        }, entries)
 
         device.disconnect()
         condition = 'not obj.connected'
