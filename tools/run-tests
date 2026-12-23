@@ -11,7 +11,6 @@ import importlib
 from contextlib import ExitStack, suppress
 import multiprocessing
 import re
-import traceback
 
 from configparser import ConfigParser
 from prettytable import PrettyTable
@@ -20,7 +19,6 @@ from glob import glob
 from collections import namedtuple
 from queue import Empty
 import dbus.mainloop.glib
-from gi.repository import GLib
 
 from runner import Runner
 from utils import Process, Namespace, BarChart, process_scope
@@ -67,7 +65,8 @@ class Interface:
 		self.config = config
 		self.ns = ns
 
-	def __del__(self):
+	def remove(self):
+		self.set_interface_state('down')
 		Process(['iw', 'dev', self.name, 'del'], namespace=self.ns.name).wait()
 
 	def set_interface_state(self, state):
@@ -81,13 +80,10 @@ class Radio:
 		self.interface = None
 		self.ns = default_ns
 
-	def __del__(self):
-		print("Removing radio %s" % self.name)
-		self.interface = None
-
 	def set_namespace(self, ns):
 		self.ns = ns
-		Process(['iw', 'phy', self.name, 'set', 'netns', 'name', ns.name]).wait()
+		Process(['iw', 'phy', self.name, 'set', 'netns', 'name',
+							ns.name], check=True)
 
 	def create_interface(self, config, use):
 		global intf_id
@@ -96,12 +92,11 @@ class Radio:
 
 		intf_id += 1
 
+		Process(['iw', 'phy', self.name, 'interface', 'add', ifname,
+			'type', 'managed'], namespace=self.ns.name, check=True)
+
 		self.interface = Interface(ifname, config, self.ns)
 		self.use = use
-
-		Process(['iw', 'phy', self.name, 'interface', 'add', ifname,
-				'type', 'managed'], namespace=self.ns.name).wait()
-
 		return self.interface
 
 	def __str__(self):
@@ -120,14 +115,13 @@ class VirtualRadio(Radio):
 	'''
 		A subclass of 'Radio' specific to mac80211_hwsim radios.
 
-		TODO: Using D-Bus to create and destroy radios is more desirable
-		than the command line.
+		hwsim sets HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE, so the kernel
+		removes the radios when the fixture process exits.
 	'''
 
 	def __init__(self, name, default_ns, cfg=None):
 		global config
 
-		self._radio = None
 		self.disable_cipher = None
 		self.disable_iftype = None
 
@@ -145,20 +139,6 @@ class VirtualRadio(Radio):
 					cipher_disable=self.disable_cipher)
 
 		super().__init__(self._radio.name, default_ns, used_by)
-
-	def __del__(self):
-		if self._radio is None:
-			return
-
-		super().__del__()
-
-		# If the radio was moved into a namespace this will fail
-		try:
-			self._radio.remove()
-		except:
-			pass
-
-		self._radio = None
 
 	def __str__(self):
 		ret = super().__str__()
@@ -185,17 +165,8 @@ class HostapdInstance:
 		self.radio = radio
 		self.config = config
 		self.cli = None
-		self.intf = None
-
 		self.intf = radio.create_interface(self.config, 'hostapd')
 		self.intf.set_interface_state('up')
-
-	def __del__(self):
-		print("Removing HostapdInstance %s" % self.config)
-		if self.intf is not None:
-			self.intf.set_interface_state('down')
-		self.radio = None
-		self.intf = None
 
 	def __str__(self):
 		ret = 'Hostapd (%s)\n' % self.intf.name
@@ -209,7 +180,6 @@ class Hostapd:
 		process since hostapd can be started with multiple config files.
 	'''
 	def __init__(self, ns, radios, configs, radius):
-		self.process = None
 		if len(configs) != len(radios):
 			raise Exception("Config (%d) and radio (%d) list length not equal" % \
 						(len(configs), len(radios)))
@@ -292,27 +262,6 @@ class Hostapd:
 				return hapd
 
 		return None
-
-	def __del__(self):
-		if self.process is None:
-			return
-
-		print("Removing Hostapd")
-		try:
-			os.remove(self.global_ctrl_iface)
-		except:
-			print("Failed to remove %s" % self.global_ctrl_iface)
-
-		for hapd in self.instances:
-			if hapd.cli is not None:
-				GLib.source_remove(hapd.cli.io_watch)
-
-		self.process.kill()
-
-		# Hostapd creates simdb sockets for EAP-SIM/AKA tests but does not
-		# clean them up.
-		for f in glob("/tmp/eap_sim_db*"):
-			os.remove(f)
 
 class TestContext(Namespace):
 	'''
@@ -544,16 +493,6 @@ class TestContext(Namespace):
 
 		return None
 
-	def stop_test_processes(self):
-		for n in self.namespaces:
-			n.reset()
-
-		self.namespaces = []
-		self.hostapd = None
-		self.wpas_interfaces = None
-
-		self.reset()
-
 	def meminfo_to_dict(self):
 		def removesuffix(string, suffix):
 			if string.endswith(suffix):
@@ -689,37 +628,33 @@ class TestResult(unittest.TextTestResult):
 		self.cleanup.close()
 		super().stopTest(test)
 
-def start_test(ctx, subtests, rqueue):
+def start_test(name, methods):
 	sys.path.insert(1, os.getcwd())
 	start = time.monotonic()
 	runner = unittest.TextTestRunner(stream=sys.__stdout__, verbosity=2,
 						resultclass=TestResult)
+	module = importlib.import_module(name)
+	loader = unittest.TestLoader()
+	if methods and '' not in methods:
+		loader.testNamePatterns = ['*.' + m for m in methods]
+
 	run = failures = errors = skipped = 0
-	for name, methods in subtests.items():
-		module = importlib.import_module(name)
-		loader = unittest.TestLoader()
-		if methods and '' not in methods:
-			loader.testNamePatterns = ['*.' + m for m in methods]
+	# Run the class fixtures once around the selected methods.
+	for tests in loader.loadTestsFromModule(module):
+		if not tests.countTestCases():
+			continue
 
-		# Let unittest run the class fixtures once around the selected
-		# methods. A failed setUpClass must skip the whole class.
-		for tests in loader.loadTestsFromModule(module):
-			if not tests.countTestCases():
-				continue
+		with process_scope('class'):
+			result = runner.run(tests)
 
-			with process_scope('class'):
-				result = runner.run(tests)
+		run += result.testsRun
+		failures += len(result.failures)
+		failures += len(result.unexpectedSuccesses)
+		errors += len(result.errors)
+		skipped += len(result.skipped)
 
-			run += result.testsRun
-			failures += len(result.failures) + len(result.unexpectedSuccesses)
-			errors += len(result.errors)
-			skipped += len(result.skipped)
-
-	if not run and not skipped and not errors:
-		raise RuntimeError("No matching tests")
-
-	rqueue.put(SimpleResult(run, failures, errors, skipped,
-						time.monotonic() - start))
+	return SimpleResult(run, failures, errors, skipped,
+						time.monotonic() - start)
 
 def select_tests(files, selectors):
 	# -S accepts a module or module.method.
@@ -736,24 +671,18 @@ def select_tests(files, selectors):
 
 	return tests
 
-def pre_test(ctx, test, copied):
+def pre_test(ctx, test):
 	'''
 		Copy test files, start processes, and any other pre test work.
 	'''
 	os.chdir(test)
 
-	dbg("\nStarting %s" % colored(os.path.basename(test), "white", attrs=['bold']))
-	if not os.path.exists(test + '/hw.conf'):
+	if not os.path.exists('hw.conf'):
 		raise Exception("No hw.conf found for %s" % test)
 
 	ctx.hw_config = ConfigParser()
-	ctx.hw_config.read(test + '/hw.conf')
-	files = sorted(os.listdir(test))
-	subtests = select_tests(files, ctx.args.sub_tests)
-	if not subtests:
-		raise RuntimeError("No tests to run")
-
-	for f in files:
+	ctx.hw_config.read('hw.conf')
+	for f in os.listdir():
 		if f.endswith('.py') or f == '__pycache__':
 			continue
 
@@ -761,7 +690,12 @@ def pre_test(ctx, test, copied):
 			shutil.copytree(f, '/tmp/' + f)
 		else:
 			shutil.copy(f, '/tmp')
-		copied.append(f)
+
+	ctx.start_process(['dmesg', '--follow-new'])
+	Process(['ip', 'link', 'set', 'lo', 'up'], check=True)
+	if not ctx.args.hw:
+		Process(['ip', 'link', 'add', 'eth0', 'type', 'veth',
+					'peer', 'name', 'eth1'], check=True)
 
 	if ctx.args.log:
 		ctx.start_process(['iwmon', '--nowiphy'])
@@ -769,6 +703,7 @@ def pre_test(ctx, test, copied):
 		ctx.start_process(['iwmon'], outfile=ctx.args.monitor)
 
 	ctx.start_dbus()
+	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
 	ctx.start_haveged()
 	ctx.start_dbus_monitor()
 	ctx.start_radios()
@@ -782,15 +717,12 @@ def pre_test(ctx, test, copied):
 
 	print(ctx)
 
-	return subtests
-
-def post_test(ctx, to_copy):
-	ctx.stop_test_processes()
-	for f in to_copy:
-		if os.path.isdir('/tmp/' + f):
-			shutil.rmtree('/tmp/' + f)
-		elif os.path.exists('/tmp/' + f):
-			os.remove('/tmp/' + f)
+def post_test(ctx):
+	if ctx.args.hw:
+		for ns in [ctx] + ctx.namespaces:
+			for radio in ns.radios:
+				if radio.interface:
+					radio.interface.remove()
 
 	if ctx.args.valgrind:
 		for f in os.listdir('/tmp'):
@@ -804,20 +736,6 @@ def post_test(ctx, to_copy):
 			if "0 errors from 0 contexts" not in result:
 				dbg(result)
 				dbg("\n")
-
-			os.remove('/tmp/' + f)
-
-	# Special case for when logging is enabled
-	if os.path.isfile('/tmp/iwd-tls-debug-server-cert.pem'):
-		os.remove('/tmp/iwd-tls-debug-server-cert.pem')
-
-	allowed = ['phonesim.conf', 'certs', 'secrets', 'iwd']
-	for f in [f for f in os.listdir('/tmp') if f not in allowed]:
-		dbg("File %s was not cleaned up!" % f)
-		try:
-			os.remove('/tmp/' + f)
-		except:
-			pass
 
 def print_results(results, max_timeout):
 	table = PrettyTable(['Test', colored('Passed', 'green'), colored('Failed', 'red'), \
@@ -876,49 +794,93 @@ def worker_result(test, worker, rqueue):
 	dbg("\n%s: worker %s" % (test, reason))
 	return SimpleResult(run=0, failures=0, errors=1, skipped=0, time=0)
 
-def run_worker(ctx, name, subtests, timeout):
-	# Inherit the test context and the D-Bus connections from pre_test().
+def run_module(ctx, test, module, methods, rqueue):
+	runner.prepare_autotest(test)
+	config.hwsim = importlib.import_module('hwsim')
+	config.hostapd = importlib.import_module('hostapd')
+
+	try:
+		with process_scope('fixtures'):
+			pre_test(ctx, test)
+			result = start_test(module, methods)
+
+			for ns in [ctx] + ctx.namespaces:
+				if ns.dbus_process.poll() is None:
+					continue
+
+				dbg("D-Bus exited unexpectedly on %s" %
+								ns.dbus_address)
+				result = result._replace(
+						errors=result.errors + 1)
+	finally:
+		post_test(ctx)
+
+	rqueue.put(result)
+
+def run_worker(ctx, test, module, methods, deadline):
+	name = os.path.basename(test) + '/' + module
+	dbg("\nStarting %s" % colored(name, "white", attrs=['bold']))
 	mp = multiprocessing.get_context('fork')
 	rqueue = mp.Queue()
-	worker = mp.Process(target=start_test, args=(ctx, subtests, rqueue))
+	worker = mp.Process(target=run_module,
+				args=(ctx, test, module, methods, rqueue))
 	with process_scope('worker'):
 		worker.start()
-		worker.join(timeout * len(subtests))
+		worker.join(max(0, deadline - time.monotonic()))
 		if worker.is_alive():
+			dbg("%s: worker timed out" % name)
 			worker.kill()
 			worker.join(5)
 			if worker.is_alive():
 				raise RuntimeError("Unable to stop %s" % name)
 
-			return SimpleResult(0, 0, 1, 0, timeout)
+			return None
 
 		return worker_result(name, worker, rqueue)
 
 def run_auto_tests(ctx, args):
+	# Each module starts its own iwmon, appending to the same file.
+	if args.monitor and not args.log and os.path.isfile(args.monitor):
+		os.truncate(args.monitor, 0)
+
 	for test in build_test_list(args):
 		name = os.path.basename(test)
-		# Only publish a successful result once cleanup has succeeded.
+		# Only publish success once all workers have exited.
 		ctx.results[name] = SimpleResult(0, 0, 1, 0, 0)
-		copied = []
 		try:
-			with process_scope('fixtures'):
-				try:
-					subtests = pre_test(ctx, test, copied)
-				except Exception:
-					traceback.print_exc(file=sys.__stdout__)
-					continue
-				result = run_worker(ctx, name, subtests, int(args.timeout))
-		finally:
-			post_test(ctx, copied)
+			files = sorted(os.listdir(test))
+		except OSError as e:
+			dbg(e)
+			continue
 
-			# The standalone runners are init. Reap adopted children
-			# after the fixture processes have been waited for.
+		# Keep the directory's time budget. Some modules take longer
+		# than the per-module average.
+		modules = select_tests(files, args.sub_tests)
+		timeout = int(args.timeout)
+		deadline = time.monotonic() + timeout * len(modules)
+		results = []
+		for module, methods in modules.items():
+			result = run_worker(ctx, test, module, methods,
+								deadline)
+
+			# Reap adopted children when running as init.
 			if os.getpid() == 1:
 				with suppress(ChildProcessError):
 					while os.waitpid(-1, os.WNOHANG)[0]:
 						pass
 
-		ctx.results[name] = result
+			if result is None:
+				results.append(SimpleResult(0, 0, 1, 0,
+								timeout))
+				break
+
+			results.append(result)
+
+		if not any(r.run or r.skipped or r.errors for r in results):
+			dbg("%s: no matching tests" % name)
+			continue
+
+		ctx.results[name] = SimpleResult(*map(sum, zip(*results)))
 
 def run_unit_tests(ctx, args):
 	os.chdir(args.testhome + '/unit')
@@ -945,16 +907,10 @@ def run_tests(args):
 	config = importlib.import_module('config')
 	config.ctx = TestContext(args)
 
-	# Must import these after config so ctx gets set
-	config.hwsim = importlib.import_module('hwsim')
-	config.hostapd = importlib.import_module('hostapd')
-
-	# Start writing out kernel log
-	config.ctx.start_process(["dmesg", '--follow'])
-
 	if args.unit_tests is None:
 		run_auto_tests(config.ctx, args)
 	else:
+		config.ctx.start_process(['dmesg', '--follow'])
 		run_unit_tests(config.ctx, args)
 
 runner = Runner()
@@ -971,5 +927,3 @@ if runner.args.start:
 	subprocess.run([runner.args.start])
 else:
 	run_tests(runner.args)
-
-runner.cleanup_environment()

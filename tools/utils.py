@@ -79,9 +79,7 @@ class Process(subprocess.Popen):
 			logfile += '-%s' % namespace
 
 		if outfile:
-			# outfile is only used by iwmon, in which case we don't want
-			# to append to an existing file.
-			self._append_outfile(outfile, append=False)
+			self._append_outfile(outfile)
 
 		if self.testargs.log:
 			testdir = os.getcwd()
@@ -217,7 +215,7 @@ class Process(subprocess.Popen):
 
 		return False
 
-	def _append_outfile(self, file, append=True):
+	def _append_outfile(self, file):
 		gid = int(os.environ.get('SUDO_GID', os.getgid()))
 		uid = int(os.environ.get('SUDO_UID', os.getuid()))
 		dir = os.path.dirname(file)
@@ -226,17 +224,8 @@ class Process(subprocess.Popen):
 			os.mkdir(dir)
 			os.chown(dir, uid, gid)
 
-		file = os.path.join(dir,file)
-
-		# If the out file exists, append. Useful for processes like
-		# hostapd_cli where it is called multiple times independently.
-		if os.path.isfile(file) and append:
-			mode = 'a'
-		else:
-			mode = 'w'
-
 		try:
-			f = open(file, mode)
+			f = open(file, 'a')
 		except Exception as e:
 			traceback.print_exc()
 			sys.exit(0)
@@ -364,25 +353,11 @@ class Namespace:
 		self.radios = radios
 		self.args = args
 
-		Process(['ip', 'netns', 'add', name]).wait()
+		Process(['ip', 'netns', 'add', name], check=True)
 		for r in radios:
 			r.set_namespace(self)
 
 		self.start_dbus()
-
-	def reset(self):
-		self._bus = None
-
-		for r in self.radios:
-			r._radio = None
-
-		self.radios = []
-
-	def __del__(self):
-		if self.name:
-			print("Removing namespace %s" % self.name)
-
-			Process(['ip', 'netns', 'del', self.name]).wait()
 
 	def get_bus(self):
 		return self._bus
@@ -420,30 +395,22 @@ class Namespace:
 				return self._is_running(p.pid)
 		return False
 
-	def _cleanup_dbus(self):
-		try:
-			os.remove(self.dbus_address.split('=')[1])
-		except:
-			pass
-
-		os.remove(self.dbus_cfg)
-
 	def start_dbus(self):
 		global dbus_count
 
-		self.dbus_address = 'unix:path=/tmp/dbus%d' % dbus_count
-		self.dbus_cfg = '/tmp/dbus%d.conf' % dbus_count
+		path = '/tmp/dbus%d' % dbus_count
+		self.dbus_address = 'unix:path=' + path
+		cfg = path + '.conf'
 		dbus_count += 1
 
-		with open(self.dbus_cfg, 'w+') as f:
+		with open(cfg, 'w+') as f:
 			f.write(dbus_config)
 			f.write('<listen>%s</listen>\n' % self.dbus_address)
 			f.write('</busconfig>\n')
 
-		p = self.start_process(['dbus-daemon', '--config-file=%s' % self.dbus_cfg],
-					cleanup=self._cleanup_dbus)
-
-		p.wait_for_socket(self.dbus_address.split('=')[1], 5)
+		args = ['dbus-daemon', '--config-file=%s' % cfg]
+		self.dbus_process = self.start_process(args)
+		self.dbus_process.wait_for_socket(path, 5)
 
 		self._bus = dbus.bus.BusConnection(address_or_type=self.dbus_address)
 

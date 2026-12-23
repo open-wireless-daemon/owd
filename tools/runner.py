@@ -11,7 +11,7 @@ import ctypes
 import fcntl
 import sys
 
-libc = ctypes.cdll['libc.so.6']
+libc = ctypes.CDLL('libc.so.6', use_errno=True)
 libc.mount.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, \
 			ctypes.c_ulong, ctypes.c_char_p)
 
@@ -20,23 +20,37 @@ libc.mount.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, \
 MS_NOSUID = 2
 MS_NODEV = 4
 MS_NOEXEC = 8
+MS_BIND = 1 << 12
+MS_REC = 1 << 14
+MS_PRIVATE = 1 << 18
 MS_STRICTATIME = 1 << 24
+CLONE_NEWNS = 0x00020000
+CLONE_NEWUTS = 0x04000000
+CLONE_NEWIPC = 0x08000000
+CLONE_NEWNET = 0x40000000
 STDIN_FILENO = 0
 TIOCSTTY = 0x540E
 
 MountInfo = namedtuple('MountInfo', 'fstype source target options flags')
 DevInfo = namedtuple('DevInfo', 'target linkpath')
 
-mounts_common = [
+mounts_network = [
 	MountInfo('sysfs', 'sysfs', '/sys', '', MS_NOSUID|MS_NOEXEC|MS_NODEV),
 	MountInfo('cgroup2', 'none', '/sys/fs/cgroup', '', 0),
-	MountInfo('proc', 'proc', '/proc', '', MS_NOSUID|MS_NOEXEC|MS_NODEV),
-	MountInfo('devpts', 'devpts', '/dev/pts', 'mode=0620', MS_NOSUID|MS_NOEXEC),
+]
+
+mounts_runtime = [
 	MountInfo('tmpfs', 'tmpfs', '/dev/shm', 'mode=1777',
 					MS_NOSUID|MS_NODEV|MS_STRICTATIME),
 	MountInfo('tmpfs', 'tmpfs', '/run', 'mode=0755',
 					MS_NOSUID|MS_NODEV|MS_STRICTATIME),
 	MountInfo('tmpfs', 'tmpfs', '/tmp', '', 0),
+]
+
+mounts_common = mounts_network + mounts_runtime + [
+	MountInfo('proc', 'proc', '/proc', '', MS_NOSUID|MS_NOEXEC|MS_NODEV),
+	MountInfo('devpts', 'devpts', '/dev/pts', 'mode=0620',
+							MS_NOSUID|MS_NOEXEC),
 	MountInfo('tmpfs', 'tmpfs', '/etc', '', 0),
 	MountInfo('tmpfs', 'tmpfs', '/usr/share/dbus-1', 'mode=0755',
 					MS_NOSUID|MS_NOEXEC|MS_NODEV|MS_STRICTATIME),
@@ -256,26 +270,12 @@ class RunnerAbstract:
 
 		sys.path.append(self.args.testhome + '/autotests/util')
 
-		if not os.path.exists('/tmp/iwd'):
-			os.mkdir('/tmp/iwd')
-
 		#
 		# This prevents any print() calls in this script from printing unless
 		# --debug is passed. For an 'always print' option use dbg()
 		#
 		if not self.args.dbg:
 			sys.stdout = open(os.devnull, 'w')
-
-		# Copy autotests/misc/{certs,secrets,phonesim} so any test can refer to them
-		if os.path.exists('/tmp/certs'):
-			rmtree('/tmp/certs')
-
-		if os.path.exists('/tmp/secrets'):
-			rmtree('/tmp/secrets')
-
-		copytree(self.args.testhome + '/autotests/misc/certs', '/tmp/certs')
-		copytree(self.args.testhome + '/autotests/misc/secrets', '/tmp/secrets')
-		copy(self.args.testhome + '/autotests/misc/phonesim/phonesim.conf', '/tmp')
 
 		# Clear out any log files from other test runs
 		if self.args.log:
@@ -289,15 +289,59 @@ class RunnerAbstract:
 
 		fcntl.ioctl(STDIN_FILENO, TIOCSTTY, 1)
 
-		os.system('ip link set dev lo up')
+		if self.args.start or self.args.unit_tests is not None:
+			os.system('ip link set dev lo up')
+			self._prepare_storage()
 
-	def cleanup_environment(self):
-		rmtree('/tmp/iwd')
-		rmtree('/tmp/certs')
-		rmtree('/tmp/secrets')
-		os.remove('/tmp/phonesim.conf')
+	def _prepare_storage(self):
+		os.makedirs('/tmp/iwd', exist_ok=True)
+		misc = self.args.testhome + '/autotests/misc'
+		for name in ('certs', 'secrets'):
+			copytree(misc + '/' + name, '/tmp/' + name)
+		copy(misc + '/phonesim/phonesim.conf', '/tmp')
 
-		os.sync()
+	def prepare_autotest(self, test):
+		# Keep PIDs unique across suites. Wireless netlink socket owners
+		# are identified by port ID even across network namespaces.
+		flags = CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC
+		if not self.args.hw:
+			flags |= CLONE_NEWNET
+		if libc.unshare(flags) < 0:
+			raise OSError(ctypes.get_errno(), "unshare failed")
+
+		mount('none', '/', '', MS_REC | MS_PRIVATE)
+
+		# The checkout and logs may be under /tmp.
+		paths = [self.args.testhome, test, self.args.log]
+		if self.args.monitor:
+			paths.append(os.path.dirname(self.args.monitor))
+		paths = sorted(set(os.path.abspath(p) for p in paths if p))
+		saved = {p: os.open(p, os.O_PATH) for p in paths if
+				p.startswith(('/tmp/', '/run/', '/dev/shm/'))}
+
+		# Remount sysfs to show the worker's network interfaces.
+		mounts = mounts_runtime
+		if not self.args.hw:
+			mounts = mounts_network + mounts
+
+		for entry in mounts:
+			mount(entry.source, entry.target, entry.fstype,
+						entry.flags, entry.options)
+
+		for path in ('/var/lib/iwd', '/var/lib/dhcp'):
+			if os.path.isdir(path):
+				mount('tmpfs', path, 'tmpfs',
+					MS_NOSUID | MS_NODEV, 'mode=0755')
+
+		for path, fd in saved.items():
+			if not os.path.isdir(path):
+				os.makedirs(path)
+				mount('/proc/self/fd/%d' % fd, path, '',
+							MS_BIND | MS_REC)
+			os.close(fd)
+
+		os.makedirs('/run/hostapd', exist_ok=True)
+		self._prepare_storage()
 
 	# For QEMU/UML runners
 	def _prepare_mounts(self, extra=[]):

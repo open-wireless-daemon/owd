@@ -1,6 +1,12 @@
 #! /bin/sh
 
 scripts/config --enable CONFIG_CGROUPS
+scripts/config --enable CONFIG_NAMESPACES
+scripts/config --enable CONFIG_UTS_NS
+scripts/config --enable CONFIG_NET_NS
+scripts/config --enable CONFIG_SYSVIPC
+scripts/config --enable CONFIG_IPC_NS
+scripts/config --enable CONFIG_VETH
 scripts/config --enable CONFIG_CFG80211
 scripts/config --enable CONFIG_MAC80211
 scripts/config --enable CONFIG_MAC80211_HWSIM
