@@ -18,6 +18,7 @@ from prettytable import PrettyTable
 from termcolor import colored
 from glob import glob
 from collections import namedtuple
+from queue import Empty
 import dbus.mainloop.glib
 from gi.repository import GLib
 
@@ -941,6 +942,7 @@ def print_results(results, max_timeout):
 		elif result.time == 0:
 			failed = "Exception"
 			passed = "Exception"
+			total_fail += result.errors
 		else:
 			failed = result.failures + result.errors
 			passed = result.run - failed
@@ -964,6 +966,21 @@ def print_results(results, max_timeout):
 	dbg(table)
 
 	return total_fail == 0
+
+def worker_result(test, worker, rqueue):
+	if worker.exitcode < 0:
+		reason = "killed by signal %d" % -worker.exitcode
+	elif worker.exitcode:
+		reason = "exited with status %d" % worker.exitcode
+	else:
+		# A normal exit flushes the queue before join() returns.
+		try:
+			return rqueue.get_nowait()
+		except Empty:
+			reason = "exited without a result"
+
+	dbg("\n%s: worker %s" % (test, reason))
+	return SimpleResult(run=0, failures=0, errors=1, skipped=0, time=0)
 
 def run_auto_tests(ctx, args):
 	tests = build_test_list(args)
@@ -992,7 +1009,8 @@ def run_auto_tests(ctx, args):
 								failures=0, errors=0,
 								skipped=0, time=int(args.timeout))
 			else:
-				ctx.results[os.path.basename(test)] = rqueue.get()
+				name = os.path.basename(test)
+				ctx.results[name] = worker_result(name, p, rqueue)
 
 		except Exception as ex:
 			dbg("%s threw an uncaught exception" % test)
