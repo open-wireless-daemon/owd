@@ -21,6 +21,7 @@ Each test job boots a NixOS VM under QEMU.  Unit tests run "make check"
 in both trees, passing --all to each test program.  Integration tests
 run OWD's autotests/test* suites using tools/run-tests and mac80211_hwsim.
 Each module gets its own network namespace and virtual Ethernet pair.
+Up to eight unit test programs or integration modules run in parallel.
 
 	Architecture	Build				Tests	Kernels
 	x86_64		GCC, glibc			Both	All

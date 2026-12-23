@@ -12,6 +12,7 @@ import sys
 import time
 
 
+JOBS = '-j8'
 SANITIZER = re.compile(
     r'(AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|'
     r'runtime error:|Sanitizer:DEADLYSIGNAL)')
@@ -183,11 +184,15 @@ def main():
                deadline=deadline):
             errors.append('Missing required crypto capabilities')
         wrapper = root / 'all-tests'
-        wrapper.write_text('#!/bin/sh\nexec "$@" --all\n')
+        # ELL's D-Bus tests bind the same socket paths in /tmp.
+        wrapper.write_text('#!/bin/sh -e\n'
+                           'mount -t tmpfs -o mode=1777 tmpfs /tmp\n'
+                           'exec "$@" --all\n')
         wrapper.chmod(0o755)
         for project in ['ell', 'owd']:
             tree = root / project
-            if run(['make', '-k', '-j1', 'check', f'LOG_COMPILER={wrapper}'],
+            if run(['make', '-k', JOBS, 'check',
+                    f'LOG_COMPILER=unshare --mount {wrapper}'],
                    logs / f'{project}-check.log', cwd=tree, deadline=deadline):
                 errors.append(f'{project}: make check failed')
             errors.extend(check_unit(tree))
@@ -207,7 +212,7 @@ def main():
         (logs / 'processes').mkdir()
         command = [python, '-u', os.environ['CI_INTEGRATION_RUNNER'],
                    '--testhome', str(tree), '--autotests', 'test*',
-                   '--timeout', '600',
+                   JOBS, '--timeout', '600',
                    '--log', str(logs / 'processes'),
                    '--result-format', 'json',
                    '--result', str(logs / 'results.json')]
