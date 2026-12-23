@@ -6,12 +6,25 @@ import sys
 sys.path.append('../util')
 import iwd
 from iwd import IWD, NetworkType, PSKAgent
+from hwsim import Hwsim
+from config import ctx
 
 class Test(unittest.TestCase):
+    def get_devices(self, wd):
+        devices = wd.list_devices(2)
+        if ctx.args.hw:
+            return devices
+
+        # hw.conf assigns different capabilities to rad0 and rad1.
+        by_address = {dev.address: dev for dev in devices}
+        hwsim = Hwsim()
+        return [by_address[hwsim.get_radio(name).addresses[0]]
+                for name in ('rad0', 'rad1')]
+
     def test_no_ap_mode(self):
         wd = IWD(True)
 
-        dev = wd.list_devices(1)[0]
+        dev, _ = self.get_devices(wd)
 
         with self.assertRaises(iwd.NotSupportedEx):
             dev.start_ap('TestAP2', 'Password2')
@@ -19,10 +32,7 @@ class Test(unittest.TestCase):
     def test_only_tkip_support(self):
         wd = IWD(True)
 
-        devices = wd.list_devices(2)
-
-        dev_sta = devices[0]
-        dev_ap = devices[1]
+        dev_sta, dev_ap = self.get_devices(wd)
 
         dev_ap.start_ap('TestAP2', 'Password2')
 
@@ -47,7 +57,7 @@ class Test(unittest.TestCase):
     def test_no_ccmp_support(self):
         wd = IWD(True)
 
-        dev = wd.list_devices(2)[1]
+        _, dev = self.get_devices(wd)
 
         # Should fail to start since the radio doesn't support CCMP but the
         # profile only lists CCMP as allowed.
