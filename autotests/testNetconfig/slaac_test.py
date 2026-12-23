@@ -104,20 +104,14 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        def remove_lease4():
-            try:
-                os.remove('/tmp/dhcpd.leases')
-                os.remove('/tmp/dhcpd.leases~')
-            except:
-                pass
         cls.ns1 = ctx.get_namespace('ns1')
         cls.hapd = HostapdCLI('ap-ns1.conf')
         cls.ns1.start_process(['ip', 'addr','add', '192.168.1.1/17',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        cls.dhcpd_pid = cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
-                                                '-lf', '/tmp/dhcpd.leases',
-                                                cls.hapd.ifname], cleanup=remove_lease4)
+        cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
+                               '-lf', '/tmp/dhcpd.leases',
+                               cls.hapd.ifname])
 
         cls.ns1.start_process(['ip', 'addr', 'add', '3ffe:501:ffff:100::1/72',
                             'dev', cls.hapd.ifname]).wait()
@@ -140,22 +134,11 @@ class Test(unittest.TestCase):
             DNSSL test1 test2 { AdvDNSSLLifetime 3600; };
             };''')
         config.close()
-        cls.radvd_pid = cls.ns1.start_process(['radvd', '-n', '-d5',
-                                                '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
+        cls.ns1.start_process(['radvd', '-n', '-d5',
+                               '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
 
-        cls.orig_path = os.environ['PATH']
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']
         IWD.copy_to_storage('resolvconf', '/tmp/test-bin')
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
-        cls.ns1.stop_process(cls.dhcpd_pid)
-        cls.dhcpd_pid = None
-        cls.ns1.stop_process(cls.radvd_pid)
-        cls.radvd_pid = None
-        os.system('rm -rf /tmp/radvd.conf /tmp/test-bin')
-        os.environ['PATH'] = cls.orig_path
 
 if __name__ == '__main__':
     unittest.main(exit=True)

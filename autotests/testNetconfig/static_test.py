@@ -148,13 +148,6 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        def remove_lease():
-            try:
-                os.remove('/tmp/dhcpd.leases')
-                os.remove('/tmp/dhcpd.leases~')
-            except:
-                pass
-
         hapd = HostapdCLI('ap-main.conf')
         # TODO: This could be moved into test-runner itself if other tests ever
         #       require this functionality (p2p, FILS, etc.). Since it's simple
@@ -162,21 +155,14 @@ class Test(unittest.TestCase):
         ctx.start_process(['ip', 'addr','add', '192.168.1.1/255.255.128.0',
                             'dev', hapd.ifname]).wait()
         ctx.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        cls.dhcpd_pid = ctx.start_process(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf',
-                                            '-lf', '/tmp/dhcpd.leases',
-                                            hapd.ifname], cleanup=remove_lease)
+        ctx.start_process(['dhcpd', '-f', '-cf', '/tmp/dhcpd.conf',
+                           '-lf', '/tmp/dhcpd.leases',
+                           hapd.ifname])
         IWD.copy_to_storage('static.psk', '/tmp/storage-main', 'ap-main.psk')
         IWD.copy_to_storage('static.psk', '/tmp/storage-ns0-1', 'ap-main.psk')
 
-        cls.orig_path = os.environ['PATH']
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']
         IWD.copy_to_storage('resolvconf', '/tmp/test-bin')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.dhcpd_pid.kill()
-        os.system('rm -rf /tmp/resolvconf.log /tmp/test-bin /tmp/storage-*')
-        os.environ['PATH'] = cls.orig_path
 
 if __name__ == '__main__':
     unittest.main(exit=True)

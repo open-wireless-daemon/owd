@@ -64,15 +64,8 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.orig_path = os.environ['PATH']
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']
         IWD.copy_to_storage('resolvconf', '/tmp/test-bin')
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
-        os.system('rm -rf /tmp/radvd.conf /tmp/resolvconf.log /tmp/test-bin')
-        os.environ['PATH'] = cls.orig_path
 
 if __name__ == '__main__':
     unittest.main(exit=True)

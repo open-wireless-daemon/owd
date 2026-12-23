@@ -181,19 +181,6 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        def remove_lease4():
-            try:
-                os.remove('/tmp/dhcpd.leases')
-                os.remove('/tmp/dhcpd.leases~')
-            except:
-                pass
-        def remove_lease6():
-            try:
-                os.remove('/tmp/dhcpd6.leases')
-                os.remove('/tmp/dhcpd6.leases~')
-            except:
-                pass
-
         cls.ns1 = ctx.get_namespace('ns1')
         cls.hapd = HostapdCLI('ap-ns1.conf')
         # TODO: This could be moved into test-runner itself if other tests ever
@@ -202,17 +189,17 @@ class Test(unittest.TestCase):
         cls.ns1.start_process(['ip', 'addr','add', '192.168.1.1/17',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd.leases']).wait()
-        cls.dhcpd_pid = cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
-                                                '-lf', '/tmp/dhcpd.leases',
-                                                cls.hapd.ifname], cleanup=remove_lease4)
+        cls.ns1.start_process(['dhcpd', '-f', '-d', '-cf', '/tmp/dhcpd.conf',
+                               '-lf', '/tmp/dhcpd.leases',
+                               cls.hapd.ifname])
 
         cls.ns1.start_process(['ip', 'addr', 'add', '3ffe:501:ffff:100::1/72',
                             'dev', cls.hapd.ifname]).wait()
         cls.ns1.start_process(['touch', '/tmp/dhcpd6.leases']).wait()
-        cls.dhcpd6_pid = cls.ns1.start_process(['dhcpd', '-6', '-f', '-d',
-                                                '-cf', '/tmp/dhcpd-v6.conf',
-                                                '-lf', '/tmp/dhcpd6.leases',
-                                                cls.hapd.ifname], cleanup=remove_lease6)
+        cls.ns1.start_process(['dhcpd', '-6', '-f', '-d',
+                               '-cf', '/tmp/dhcpd-v6.conf',
+                               '-lf', '/tmp/dhcpd6.leases',
+                               cls.hapd.ifname])
         cls.ns1.start_process(['sysctl',
                                 'net.ipv6.conf.' + cls.hapd.ifname + '.forwarding=1']).wait()
         # Send out Router Advertisements telling clients to use DHCPv6.
@@ -231,24 +218,11 @@ class Test(unittest.TestCase):
             route 3ffe:501:ffff:500::/66 { AdvRoutePreference high; };
             };''')
         config.close()
-        cls.radvd_pid = cls.ns1.start_process(['radvd', '-n', '-d5',
-                                                '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
+        cls.ns1.start_process(['radvd', '-n', '-d5',
+                               '-p', '/tmp/radvd.pid', '-C', '/tmp/radvd.conf'])
 
-        cls.orig_path = os.environ['PATH']
         os.environ['PATH'] = '/tmp/test-bin:' + os.environ['PATH']
         IWD.copy_to_storage('resolvconf', '/tmp/test-bin')
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
-        cls.ns1.stop_process(cls.dhcpd_pid)
-        cls.dhcpd_pid = None
-        cls.ns1.stop_process(cls.dhcpd6_pid)
-        cls.dhcpd6_pid = None
-        cls.ns1.stop_process(cls.radvd_pid)
-        cls.radvd_pid = None
-        os.system('rm -rf /tmp/radvd.conf /tmp/resolvconf.log /tmp/test-bin')
-        os.environ['PATH'] = cls.orig_path
 
     @staticmethod
     def parse_lease_file(path, family):
