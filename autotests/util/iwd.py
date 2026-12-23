@@ -1338,14 +1338,8 @@ class DeviceList(Mapping):
 
         objects = iwd._object_manager.GetManagedObjects()
 
-        for path in objects:
-            for interface in objects[path]:
-                if interface == IWD_DEVICE_INTERFACE:
-                    self._dict[path] = Device(path, objects[path][interface],
-                                                namespace=self._namespace)
-                elif interface == IWD_P2P_INTERFACE:
-                    self._p2p_dict[path] = P2PDevice(path, objects[path][interface],
-                                                namespace=self._namespace)
+        for path, interfaces in objects.items():
+            self._interfaces_added_handler(path, interfaces)
 
     def __getitem__(self, key):
         return self._dict.__getitem__(key)
@@ -1360,18 +1354,19 @@ class DeviceList(Mapping):
         self._dict.pop(key).remove()
 
     def _interfaces_added_handler(self, path, interfaces):
-        if IWD_DEVICE_INTERFACE in interfaces:
+        # GetManagedObjects may already include a queued InterfacesAdded.
+        if IWD_DEVICE_INTERFACE in interfaces and path not in self._dict:
             self._dict[path] = Device(path, interfaces[IWD_DEVICE_INTERFACE],
                                             namespace=self._namespace)
-        elif IWD_P2P_INTERFACE in interfaces:
+        if IWD_P2P_INTERFACE in interfaces and path not in self._p2p_dict:
             self._p2p_dict[path] = P2PDevice(path, interfaces[IWD_P2P_INTERFACE],
                                             namespace=self._namespace)
 
     def _interfaces_removed_handler(self, path, interfaces):
         if IWD_DEVICE_INTERFACE in interfaces:
-            del self._dict[path]
-        elif IWD_P2P_INTERFACE in interfaces:
-            del self._p2p_dict[path]
+            self._dict.pop(path, None)
+        if IWD_P2P_INTERFACE in interfaces:
+            self._p2p_dict.pop(path, None)
 
     @property
     def p2p_dict(self):
