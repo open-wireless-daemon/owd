@@ -144,10 +144,13 @@ By default, the automated test configuration directories reside in
 			/test2
 			...
 
-The test configurations along with test cases in <iwd>/autotests/test*
-directories will be discovered and executed by test-runner in sequential
-fashion. The following set of commands is sufficient to run the automated
-tests shipped with IWD:
+The test runner executes one Python module at a time. Each module gets
+its own D-Bus, temporary files, hostname and IPC namespace. Simulated
+radios also use a separate network namespace. With --hw, the adapters
+stay in the guest's network namespace. Test methods in the same module
+share these resources.
+
+To run all automated tests:
 
 	$ cd <iwd>/tools
 
