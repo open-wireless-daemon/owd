@@ -27,10 +27,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
-#include <sys/stat.h>
+#include <errno.h>
+#include <unistd.h>
+#include <sys/syscall.h>
 #include <linux/if_ether.h>
+#include <linux/keyctl.h>
 #include <ell/ell.h>
 
+#include "ell/useful.h"
 #include "src/util.h"
 #include "src/eapol.h"
 #include "src/crypto.h"
@@ -3922,20 +3926,40 @@ static bool aes_precheck(const void *data)
 		l_checksum_is_supported(L_CHECKSUM_SHA1, true));
 }
 
+static bool pkcs8_key_rejected(const char *path)
+{
+	_auto_(l_free) uint8_t *der = NULL;
+	_auto_(l_free) char *label = NULL;
+	size_t len;
+	long key;
+
+	der = l_pem_load_file(path, &label, &len);
+	if (!der || strcmp(label, "PRIVATE KEY"))
+		return false;
+
+	/* l_key_new() would cache the parent's thread keyring across fork. */
+	key = syscall(SYS_add_key, "asymmetric", "iwd-pkcs8", der, len,
+						KEY_SPEC_THREAD_KEYRING);
+	if (key < 0)
+		return errno == EBADMSG;
+
+	syscall(SYS_keyctl, KEYCTL_INVALIDATE, key);
+	return false;
+}
+
+static bool pkcs8_parser_supported(void)
+{
+	/*
+	 * Built-in parsers need not appear in sysfs.  Check both keys so
+	 * that a single bad fixture still fails the tests.
+	 */
+	return !access("/sys/module/pkcs8_key_parser", F_OK) ||
+		!pkcs8_key_rejected(CERTDIR "cert-server-key-pkcs8.pem") ||
+		!pkcs8_key_rejected(CERTDIR "cert-client-key-pkcs8.pem");
+}
+
 static bool pkcs8_precheck(const void *data)
 {
-	struct stat st;
-
-	/*
-	 * Despite the path, this directory exists whether the module
-	 * is external or built-in.
-	 */
-	if (stat("/sys/module/pkcs8_key_parser", &st) < 0)
-		return false;
-
-	if (!S_ISDIR(st.st_mode))
-		return false;
-
 	return (IS_ENABLED(HAVE_PKCS8_SUPPORT) &&
 		l_cipher_is_supported(L_CIPHER_AES) &&
 		l_cipher_is_supported(L_CIPHER_AES_CBC) &&
@@ -3943,7 +3967,8 @@ static bool pkcs8_precheck(const void *data)
 		l_checksum_is_supported(L_CHECKSUM_MD5, true) &&
 		l_checksum_is_supported(L_CHECKSUM_SHA1, true) &&
 		l_key_is_supported(L_KEY_FEATURE_CRYPTO) &&
-		l_key_is_supported(L_KEY_FEATURE_RESTRICT));
+		l_key_is_supported(L_KEY_FEATURE_RESTRICT) &&
+		pkcs8_parser_supported());
 }
 
 #define add_hash_test(name, func, data) l_test_add_data_func_precheck(name, \
