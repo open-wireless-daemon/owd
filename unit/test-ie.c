@@ -452,7 +452,9 @@ static void ie_test_rsne_info(const void *data)
 	assert(test->extended_key_id == info.extended_key_id);
 
 	assert(test->num_pmkids == info.num_pmkids);
-	assert(!memcmp(test->pmkids, info.pmkids, 16 * test->num_pmkids));
+	if (test->num_pmkids > 0)
+		assert(!memcmp(test->pmkids, info.pmkids,
+				16 * test->num_pmkids));
 
 	assert(test->group_management_cipher == info.group_management_cipher);
 }
