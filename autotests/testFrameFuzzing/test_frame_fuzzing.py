@@ -2,11 +2,10 @@
 
 import unittest
 import sys
-import sys
-import os
 from fake_ap import AP
 
 sys.path.append('../util')
+from config import ctx
 from iwd import IWD
 
 # Probe frame that causes IWD to crash
@@ -22,10 +21,11 @@ class Test(unittest.TestCase):
 
         devs[0].autoconnect = True
 
-        os.system("iw phy rad1 interface add wlan1 type managed")
-
-        ap = AP("evilAP", "password1234", mode="iface", iface="wlan1", channel=4)
+        iface = ctx.get_radio('rad1').create_interface(None, 'fake_ap')
+        ap = AP("evilAP", "password1234", mode="iface", iface=iface.name,
+                channel=4)
         ap.start(beacon)
+        self.addCleanup(ap.stop)
 
         condition = "obj.scanning == True"
         wd.wait_for_object_condition(devs[0], condition)

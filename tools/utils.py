@@ -428,7 +428,8 @@ class Namespace:
 	def start_iwd(self, config_dir = '/tmp', storage_dir = '/tmp/iwd',
 				developer_mode = True):
 		args = []
-		iwd_radios = ','.join([r.name for r in self.radios if r.use == 'iwd'])
+		iwd_radios = ','.join(r.phy for r in self.radios
+							if r.use == 'iwd')
 
 		if self.args.valgrind:
 			args.extend(['valgrind', '--leak-check=full', '--track-origins=yes',

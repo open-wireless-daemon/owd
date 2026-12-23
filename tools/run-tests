@@ -73,8 +73,9 @@ class Interface:
 		Process(['ip', 'link', 'set', self.name, state], namespace=self.ns.name).wait()
 
 class Radio:
-	def __init__(self, name, default_ns, used_by='iwd'):
+	def __init__(self, name, default_ns, used_by='iwd', phy=None):
 		self.name = name
+		self.phy = phy or name
 		# hostapd will reset this if this radio is used by it
 		self.use = used_by
 		self.interface = None
@@ -82,7 +83,7 @@ class Radio:
 
 	def set_namespace(self, ns):
 		self.ns = ns
-		Process(['iw', 'phy', self.name, 'set', 'netns', 'name',
+		Process(['iw', 'phy', self.phy, 'set', 'netns', 'name',
 							ns.name], check=True)
 
 	def create_interface(self, config, use):
@@ -92,7 +93,7 @@ class Radio:
 
 		intf_id += 1
 
-		Process(['iw', 'phy', self.name, 'interface', 'add', ifname,
+		Process(['iw', 'phy', self.phy, 'interface', 'add', ifname,
 			'type', 'managed'], namespace=self.ns.name, check=True)
 
 		self.interface = Interface(ifname, config, self.ns)
@@ -100,7 +101,7 @@ class Radio:
 		return self.interface
 
 	def __str__(self):
-		ret = self.name + ':\n'
+		ret = self.phy + ':\n'
 		ret += '\tUsed By: %s' % self.use
 		if self.interface:
 			ret += ' (%s)' % self.interface.name
@@ -119,7 +120,7 @@ class VirtualRadio(Radio):
 		removes the radios when the fixture process exits.
 	'''
 
-	def __init__(self, name, default_ns, cfg=None):
+	def __init__(self, name, phy, default_ns, cfg=None):
 		global config
 
 		self.disable_cipher = None
@@ -134,11 +135,11 @@ class VirtualRadio(Radio):
 			self.disable_cipher = cfg.get('cipher_disable', None)
 			used_by = cfg.get('reserve', 'iwd')
 
-		self._radio = self.hwsim.radios.create(name, p2p_device=True,
+		self._radio = self.hwsim.radios.create(phy, p2p_device=True,
 					iftype_disable=self.disable_iftype,
 					cipher_disable=self.disable_cipher)
 
-		super().__init__(self._radio.name, default_ns, used_by)
+		super().__init__(name, default_ns, used_by, self._radio.name)
 
 	def __str__(self):
 		ret = super().__str__()
@@ -294,25 +295,34 @@ class TestContext(Namespace):
 		nradios = int(setup['num_radios'])
 		args = ['hwsim']
 
-		if self.hw_config['SETUP'].get('hwsim_medium', 'no') in ['no', '0', 'false']:
+		if setup.get('hwsim_medium', 'no') in ['no', '0', 'false']:
 			# register hwsim as medium
 			args.extend(['--no-register'])
 
 		proc = self.start_process(args)
 		proc.wait_for_service(self, 'net.connman.hwsim', 20)
 
+		# Wiphy names are global across network namespaces. Keep the
+		# hw.conf names local to the module and include the worker PID
+		# in the kernel name, which must fit in iwd's 20-byte buffer.
+		suite = os.path.basename(os.getcwd()).removeprefix('test')
+		prefix = re.sub('[^a-zA-Z0-9]', '', suite)[:5]
 		for i in range(nradios):
 			name = 'rad%u' % i
+			phy = '%s_%u_%s' % (prefix, os.getpid(), name)
+			cfg = None
+			if name in self.hw_config:
+				cfg = self.hw_config[name]
 
-			# Get any [radX] sections. These are for configuring
-			# any special radios. This no longer requires a
-			# radio_conf list, we just assume radios start rad0
-			# and increment.
-			rad_config = None
-			if self.hw_config.has_section(name):
-				rad_config = self.hw_config[name]
+			self.radios.append(VirtualRadio(name, phy, self, cfg))
 
-			self.radios.append(VirtualRadio(name, self, rad_config))
+	def get_radio(self, name):
+		for ns in [self] + self.namespaces:
+			for radio in ns.radios:
+				if radio.name == name:
+					return radio
+
+		return None
 
 	def discover_radios(self):
 		import pyroute2

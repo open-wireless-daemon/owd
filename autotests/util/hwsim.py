@@ -484,6 +484,10 @@ class Hwsim(iwd.AsyncOpAbstract):
                         freq, -30, frame)
 
     def get_radio(self, name):
+        configured = ctx.get_radio(name)
+        if configured:
+            name = configured.phy
+
         for path in self.radios:
             radio = self.radios[path]
             if radio.name == name:
