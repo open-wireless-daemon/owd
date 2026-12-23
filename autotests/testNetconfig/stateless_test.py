@@ -20,6 +20,7 @@ class Test(unittest.TestCase):
         def check_addr(device):
             try:
                 testutil.test_ip_address_match(device.name, '3ffe:501:ffff:100::', 128, 64)
+                testutil.test_ip_address_match(device.name, '3ffe:501:ffff:200::', 128, 64)
             except:
                 return False
 
@@ -61,7 +62,7 @@ class Test(unittest.TestCase):
         testutil.test_iface_operstate()
 
         ctx.non_block_wait(check_addr, 10, device,
-                            exception=Exception("IPv6 address was not set"))
+                            exception=Exception("Expected an IPv6 address from each prefix"))
 
         # Cannot use test_ifaces_connected() across namespaces (implementation details)
         testutil.test_ip_connected(('192.168.1.10', ctx), ('192.168.1.1', self.ns1))
@@ -116,7 +117,7 @@ class Test(unittest.TestCase):
             AdvSendAdvert on;
             AdvManagedFlag off;
             AdvOtherConfigFlag on;
-            # Test that the prefix with longer lifetime is selected.
+            # Expect an address from each prefix despite the different lifetimes.
             prefix 3ffe:501:ffff:100::/64 { AdvAutonomous on; AdvPreferredLifetime 3605; };
             prefix 3ffe:501:ffff:200::/64 { AdvAutonomous on; AdvPreferredLifetime 3600; };
             DNSSL test1 test2 { AdvDNSSLLifetime 3600; };
