@@ -578,7 +578,8 @@ static bool parse_addresses(const uint8_t *buf, size_t len,
 
 	while (pos < len) {
 		int start_pos = pos;
-		char addr[20];
+		char addr[18];
+		uint8_t address[ETH_ALEN];
 
 		/* Find first word start and end */
 		while (pos < len && !l_ascii_isspace(buf[pos]))
@@ -593,17 +594,15 @@ static bool parse_addresses(const uint8_t *buf, size_t len,
 		memcpy(addr, buf + start_pos, pos - start_pos);
 		addr[pos - start_pos] = '\0';
 
-		if (addr_idx >= 2) {
-			l_error("Hwsim wiphy %s has too many addresses listed "
-				" in sysfs - only 2 supported", rec->name);
-			return false;
-		}
-
-		if (!util_string_to_address(addr, rec->addrs[addr_idx])) {
+		if (!util_string_to_address(addr, address)) {
 			l_error("Can't parse hwsim wiphy %s address from sysfs",
 				rec->name);
 			return false;
 		}
+
+		/* Only the first two addresses identify the radio. */
+		if (addr_idx < L_ARRAY_SIZE(rec->addrs))
+			memcpy(rec->addrs[addr_idx], address, ETH_ALEN);
 
 		addr_idx++;
 
@@ -613,8 +612,7 @@ static bool parse_addresses(const uint8_t *buf, size_t len,
 	}
 
 	if (addr_idx < 2) {
-		l_error("Hwsim wiphy %s has too few addresses listed "
-			" in sysfs - only 2 supported", rec->name);
+		l_error("Too few addresses for hwsim wiphy %s", rec->name);
 		return false;
 	}
 
