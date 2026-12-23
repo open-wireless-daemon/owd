@@ -91,6 +91,7 @@ class Test(unittest.TestCase):
         device.disconnect()
         condition = 'not obj.connected'
         wd.wait_for_object_condition(ordered_network.network_object, condition)
+        self.assertEqual({}, testutil.get_resolvconf_entries())
         wd.unregister_psk_agent(psk_agent)
 
     @classmethod
