@@ -515,11 +515,11 @@ static bool validate_probe_response_mmpdu(const struct mmpdu_header *mpdu,
 	 * of the IDs.
 	 *
 	 * Given the above, and the fact that nobody on the planet seems
-	 * to order IEs properly inside the Management frames, we simply skip
-	 * any checking here and return true.
+	 * to order IEs properly inside the Management frames, we only
+	 * check that the fixed fields are present.
 	 */
-
-	return true;
+	*offset += sizeof(struct mmpdu_probe_response);
+	return *offset <= len;
 }
 
 /* 802.11-2020 section 9.3.3.15 */
