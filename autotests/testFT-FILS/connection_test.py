@@ -2,6 +2,7 @@
 
 import unittest
 import sys, os
+from scapy.layers.dot11 import Dot11, Dot11AssoReq, Dot11Elt, Dot11EltRSN
 
 sys.path.append('../util')
 from iwd import IWD
@@ -10,6 +11,27 @@ from hostapd import HostapdCLI
 import testutil
 
 class Test(unittest.TestCase):
+    def check_fils_assoc(self):
+        event = self.bss_hostapd[0].wait_for_event(
+                'AP-MGMT-FRAME-RECEIVED buf=00')
+        frame = Dot11(bytes.fromhex(event.split('buf=')[1]))
+        ie = frame[Dot11AssoReq].payload
+        rsnes = []
+
+        while isinstance(ie, Dot11Elt):
+            # Everything after the FILS Session element is encrypted.
+            if ie.ID == 255 and ie.info.startswith(b'\x04'):
+                break
+            if isinstance(ie, Dot11EltRSN):
+                rsnes.append(ie)
+            ie = ie.payload
+        else:
+            self.fail('Missing FILS Session in association request')
+
+        self.assertEqual(len(rsnes), 1)
+        self.assertIsNotNone(rsnes[0].pmkids)
+        self.assertEqual(rsnes[0].pmkids.nb_pmkids, 1)
+
     def validate_connection(self, wd):
         device = wd.list_devices(1)[0]
 
@@ -45,12 +67,12 @@ class Test(unittest.TestCase):
 
         self.assertEqual(ordered_network.type, NetworkType.eap)
 
-        # TODO: verify FILS was actually used on this second connection
         device.connect_bssid(self.bss_hostapd[0].bssid)
 
         condition = 'obj.state == DeviceState.connected'
         wd.wait_for_object_condition(device, condition)
 
+        self.check_fils_assoc()
         self.bss_hostapd[0].wait_for_event('AP-STA-CONNECTED %s' % device.address)
 
         self.assertFalse(self.bss_hostapd[1].list_sta())
