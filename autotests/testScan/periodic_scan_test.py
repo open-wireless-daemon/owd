@@ -4,57 +4,36 @@ import unittest
 import sys
 
 sys.path.append('../util')
-import iwd
 from iwd import IWD
+from scan import watch_scan_triggers
 
 class Test(unittest.TestCase):
-    dict = {
-        'ssid_open': False,
-        'ssid_psk': False,
-        'ssid_8021x': False,
-        'ssid_hidden_0': False,
-    }
-
-    def set_network(self, ssid):
-        if ssid not in self.dict:
-            return
-
-        if self.dict[ssid]:
-            raise Exception('Duplicated list entry')
-
-        self.dict[ssid] = True
-
-    def validate_scan(self, wd):
-        devices = wd.list_devices(1)
-        self.assertIsNotNone(devices)
-        device = devices[0]
-        device.autoconnect = True
-
-        # Device initiates a passive periodic scan.
-        condition = 'obj.scanning'
-        wd.wait_for_object_condition(device, condition)
-        condition = 'not obj.scanning'
-        wd.wait_for_object_condition(device, condition)
-
-        # Hidden networks observed in the scan results, device initialtes a
-        # second active periodic scan to discover the known hidden networks.
-        condition = 'obj.scanning'
-        wd.wait_for_object_condition(device, condition)
-        condition = 'not obj.scanning'
-        wd.wait_for_object_condition(device, condition)
-
-        ordered_networks = device.get_ordered_networks()
-
-        for network in ordered_networks:
-            self.set_network(network.name)
-
     def test_scan(self):
         wd = IWD(True, '/tmp')
+        device = wd.list_devices(1)[0]
+        self.assertFalse(device.scanning)
 
-        self.validate_scan(wd)
+        # A scan can be split by band. All four APs are on channel 1.
+        with watch_scan_triggers(device) as wait_for_trigger:
+            device.autoconnect = True
+            wd.wait_for_object_condition(device, 'obj.scanning')
+            event = wait_for_trigger(frequency=2412)
+            self.assertEqual(event.get_attr('NL80211_ATTR_SCAN_SSIDS'), [])
+            wd.wait_for_object_condition(device, 'not obj.scanning')
 
-        for ssid, seen in self.dict.items():
-            self.assertEqual(seen, True)
+            # Check the directed scan request. The station may leave the
+            # channel before hostapd answers the probe.
+            wd.wait_for_object_condition(device, 'obj.scanning')
+            event = wait_for_trigger(frequency=2412)
+            self.assertIn('ssid_hidden_0',
+                          event.get_attr('NL80211_ATTR_SCAN_SSIDS', []))
+            wd.wait_for_object_condition(device, 'not obj.scanning')
+
+        networks = device.get_ordered_networks(scan_if_needed=False)
+        names = [network.name for network in networks or []]
+        for ssid in ('ssid_open', 'ssid_psk', 'ssid_8021x'):
+            self.assertEqual(names.count(ssid), 1, ssid)
+        self.assertLessEqual(names.count('ssid_hidden_0'), 1)
 
     @classmethod
     def setUpClass(cls):
