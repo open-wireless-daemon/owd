@@ -15,7 +15,11 @@ DBUS_PROPERTIES =               'org.freedesktop.DBus.Properties'
 EAD_TOP_LEVEL_PATH =            '/'
 
 class Adapter(iwd.IWDDBusAbstract):
-    _iface_name = "net.connman.ead.Adapter"
+    _iface_name = EAD_ADAPTER_INTERFACE
+
+    def __init__(self, path, properties):
+        super().__init__(path, properties, service=EAD_SERVICE)
+        self._properties = self._prop_proxy.GetAll(self._iface_name)
 
     @property
     def name(self):
@@ -49,10 +53,8 @@ class AdapterList(Mapping):
 
         objects = ead._object_manager.GetManagedObjects()
 
-        for path in objects:
-            for interface in objects[path]:
-                if interface == EAD_ADAPTER_INTERFACE:
-                    self._dict[path] = Adapter(path, objects[path][interface], service=EAD_SERVICE)
+        for path, interfaces in objects.items():
+            self._interfaces_added_handler(path, interfaces)
 
     def __getitem__(self, key):
         return self._dict.__getitem__(key)
@@ -67,12 +69,12 @@ class AdapterList(Mapping):
         self._dict.pop(key).remove()
 
     def _interfaces_added_handler(self, path, interfaces):
-        if EAD_ADAPTER_INTERFACE in interfaces:
-            self._dict[path] = Adapter(path, interfaces[EAD_ADAPTER_INTERFACE], service=EAD_SERVICE)
+        if EAD_ADAPTER_INTERFACE in interfaces and path not in self._dict:
+            self._dict[path] = Adapter(path, interfaces[EAD_ADAPTER_INTERFACE])
 
     def _interfaces_removed_handler(self, path, interfaces):
         if EAD_ADAPTER_INTERFACE in interfaces:
-            del self._dict[path]
+            self._dict.pop(path, None)
 
 class EAD(iwd.AsyncOpAbstract):
     _bus = ctx.get_bus()
