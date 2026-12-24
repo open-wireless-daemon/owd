@@ -2624,12 +2624,11 @@ static bool station_ft_work_ready(struct wiphy_radio_work_item *item)
 	switch (ret) {
 	case MMPDU_STATUS_CODE_INVALID_PMKID:
 		/*
-		 * Re-insert removing FT from the ranking (scan_bss does not
-		 * take into account FT, so we can use that rank directly).
-		 * If the BSS is still the best reassociation will be used,
-		 * otherwise we'll try more FT candidates that are better ranked
+		 * Recompute the group rank without the FT bonus.  If the BSS
+		 * still ranks first, try reassociation with it.
 		 */
-		rbss->rank = bss->rank;
+		rbss->rank = evaluate_bss_group_rank(bss->addr, bss->frequency,
+					bss->signal_strength, bss->rank);
 		rbss->ft_failed = true;
 
 		l_debug("Re-inserting BSS "MAC" using reassociation, rank: %u",
