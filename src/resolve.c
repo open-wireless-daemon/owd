@@ -434,10 +434,10 @@ static void resolve_resolvconf_set_dns(struct resolve *resolve, char **dns_list)
 		return;
 
 	if (!dns_list || !dns_list[0]) {
-		if (rc->have_dns)
-			resolvconf_invoke(rc->ifname, "dns", NULL);
+		if (rc->have_dns &&
+				resolvconf_invoke(rc->ifname, "dns", NULL))
+			rc->have_dns = false;
 
-		rc->have_dns = false;
 		return;
 	}
 
@@ -464,10 +464,10 @@ static void resolve_resolvconf_set_domains(struct resolve *resolve,
 		return;
 
 	if (!domain_list || !domain_list[0]) {
-		if (rc->have_domain)
-			resolvconf_invoke(rc->ifname, "domain", NULL);
+		if (rc->have_domain &&
+				resolvconf_invoke(rc->ifname, "domain", NULL))
+			rc->have_domain = false;
 
-		rc->have_domain = false;
 		return;
 	}
 
@@ -486,17 +486,8 @@ static void resolve_resolvconf_set_domains(struct resolve *resolve,
 
 static void resolve_resolvconf_revert(struct resolve *resolve)
 {
-	struct resolvconf *rc =
-			l_container_of(resolve, struct resolvconf, super);
-
-	if (rc->have_dns)
-		resolvconf_invoke(rc->ifname, "dns", NULL);
-
-	if (rc->have_domain)
-		resolvconf_invoke(rc->ifname, "domain", NULL);
-
-	rc->have_dns = false;
-	rc->have_domain = false;
+	resolve_resolvconf_set_dns(resolve, NULL);
+	resolve_resolvconf_set_domains(resolve, NULL);
 }
 
 static void resolve_resolvconf_destroy(struct resolve *resolve)
