@@ -542,6 +542,60 @@ static bool station_register_bss(struct network *network, struct scan_bss *bss)
 	return true;
 }
 
+static bool owe_transition_matches(const struct ie_owe_transition_info *info,
+						const struct scan_bss *bss)
+{
+	return info->ssid_len == bss->ssid_len &&
+			!memcmp(info->bssid, bss->addr, 6) &&
+			!memcmp(info->ssid, bss->ssid, bss->ssid_len);
+}
+
+static bool owe_has_open_pair(const struct scan_bss *owe,
+					const struct l_queue_entry *entry)
+{
+	const struct ie_owe_transition_info *info = owe->owe_trans;
+	const struct ie_owe_transition_info *beacon = NULL;
+	const struct scan_bss *open = NULL;
+
+	/* WFA OWE v1.1, section 2.2.1 requires distinct SSIDs. */
+	if (info->ssid_len == owe->ssid_len &&
+				!memcmp(info->ssid, owe->ssid, owe->ssid_len))
+		return false;
+
+	if (!memcmp(info->bssid, owe->addr, 6))
+		return false;
+
+	for (; entry; entry = entry->next) {
+		const struct scan_bss *bss = entry->data;
+		enum security security;
+
+		if (!bss->owe_trans || !(bss->capability & IE_BSS_CAP_ESS))
+			continue;
+
+		/*
+		 * The kernel may return a cached Probe Response alongside
+		 * a hidden Beacon for the same BSSID. If they disagree,
+		 * leave it to the directed scan to refresh the response.
+		 */
+		if (util_ssid_is_hidden(bss->ssid_len, bss->ssid)) {
+			if (scan_bss_addr_eq(bss, owe))
+				beacon = bss->owe_trans;
+
+			continue;
+		}
+
+		if (bss->rsne || !owe_transition_matches(info, bss) ||
+				!owe_transition_matches(bss->owe_trans, owe))
+			continue;
+
+		if (scan_bss_get_security(bss, &security) == 0 &&
+						security == SECURITY_NONE)
+			open = bss;
+	}
+
+	return open && (!beacon || owe_transition_matches(beacon, open));
+}
+
 /*
  * Returns the network object the BSS was added to or NULL if ignored.
  */
@@ -574,34 +628,21 @@ static struct network *station_add_seen_bss(struct station *station,
 	if (scan_bss_get_security(bss, &security) < 0)
 		return NULL;
 
+	if (security == SECURITY_NONE && bss->rsne &&
+					bss == station->connected_bss) {
+		network = station->connected_network;
+		goto add;
+	}
+
 	/* Hidden OWE transition network */
 	if (security == SECURITY_NONE && bss->rsne && bss->owe_trans) {
 		struct ie_owe_transition_info *info = bss->owe_trans;
-		/*
-		 * WiFi Alliance OWE Specification v1.1 - Section 2.2.1:
-		 *
-		 * "2. An OWE AP shall use two different SSIDs, one for OWE
-		 *     and one for Open"
-		 *
-		 * "4. The OWE BSS shall include the OWE Transition Mode element
-		 *     in all Beacon and Probe Response frames to encapsulate
-		 *     the BSSID and SSID of the Open BSS"
-		 *
-		 * Meaning the hidden SSID should not match the SSID in the
-		 * hidden network's OWE IE. Might as well restrict BSSID as well
-		 * to be safe.
-		 *
-		 * In addition this SSID must be a valid utf8 string otherwise
-		 * we could not look up the network. Note that this is not true
-		 * for the open BSS IE, it can be non-utf8.
-		 */
-		if (!util_ssid_is_utf8(info->ssid_len, info->ssid))
-			return NULL;
+		const struct l_queue_entry *entries;
 
-		if (!memcmp(info->ssid, bss->ssid, bss->ssid_len))
-			return NULL;
-
-		if (!memcmp(info->bssid, bss->addr, 6))
+		/* The open BSS may follow us in scan rank order. */
+		entries = l_queue_get_entries(station->bss_list);
+		if (!util_ssid_is_utf8(info->ssid_len, info->ssid) ||
+					!owe_has_open_pair(bss, entries))
 			return NULL;
 
 		memcpy(ssid, info->ssid, info->ssid_len);
@@ -628,6 +669,7 @@ static struct network *station_add_seen_bss(struct station *station,
 			network_get_ssid(network), security_to_str(security));
 	}
 
+add:
 	network_bss_add(network, bss);
 	station_register_bss(network, bss);
 
@@ -859,43 +901,6 @@ static bool station_start_anqp(struct station *station, struct network *network,
 	return true;
 }
 
-static bool network_has_open_pair(struct network *network, struct scan_bss *owe)
-{
-	const struct l_queue_entry *entry;
-	struct ie_owe_transition_info *owe_info = owe->owe_trans;
-
-	for (entry = network_bss_list_get_entries(network); entry;
-				entry = entry->next) {
-		struct scan_bss *open = entry->data;
-		struct ie_owe_transition_info *open_info = open->owe_trans;
-
-		/* AP does not advertise owe transition */
-		if (!open_info)
-			continue;
-
-		/*
-		 * Check if this is an Open/Hidden pair:
-		 *
-		 * Open SSID equals the SSID in OWE IE
-		 * Open BSSID equals the BSSID in OWE IE
-		 *
-		 * OWE SSID equals the SSID in Open IE
-		 * OWE BSSID equals the BSSID in Open IE
-		 */
-		if (open->ssid_len == owe_info->ssid_len &&
-				open_info->ssid_len == owe->ssid_len &&
-				!memcmp(open->ssid, owe_info->ssid,
-					open->ssid_len) &&
-				!memcmp(open_info->ssid, owe->ssid,
-					owe->ssid_len) &&
-				!memcmp(open->addr, owe_info->bssid, 6) &&
-				!memcmp(open_info->bssid, owe->addr, 6))
-			return true;
-	}
-
-	return false;
-}
-
 static bool station_owe_transition_results(int err, struct l_queue *bss_list,
 					const struct scan_freq_set *freqs,
 					void *userdata)
@@ -921,7 +926,8 @@ static bool station_owe_transition_results(int err, struct l_queue *bss_list,
 			goto free;
 
 		/* Check if we have an open BSS that matches */
-		if (!network_has_open_pair(network, bss))
+		if (!owe_has_open_pair(bss,
+					network_bss_list_get_entries(network)))
 			goto free;
 
 		l_debug("Adding OWE transition network "MAC" to %s",
