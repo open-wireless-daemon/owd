@@ -309,10 +309,12 @@ static void eap_pwd_handle_id(struct eap_state *eap,
 		counter++;
 
 		/* pwd-seed = H(token|peer-ID|server-ID|password|counter) */
-		hkdf_extract(L_CHECKSUM_SHA256, NULL, 0, 5, pwd_seed, &token, 4,
-				pwd->identity, strlen(pwd->identity), pkt + 9,
-				len - 9, pwd->password, strlen(pwd->password),
-				&counter, (size_t) 1);
+		hkdf_extract(L_CHECKSUM_SHA256, NULL, 0, 5, pwd_seed,
+				&token, sizeof(token),
+				pwd->identity, strlen(pwd->identity),
+				pkt + 9, len - 9,
+				pwd->password, strlen(pwd->password),
+				&counter, sizeof(counter));
 
 		/*
 		 * pwd-value = KDF(pwd-seed, "EAP-pwd Hunting And Pecking",
