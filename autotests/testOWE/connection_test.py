@@ -61,8 +61,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(hapd1.ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (hapd0.ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(hapd0.ifname, device.name)
 
     def test_auto_default_group(self):
         wd = IWD()

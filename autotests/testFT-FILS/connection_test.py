@@ -34,8 +34,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[0].ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (self.bss_hostapd[1].ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(self.bss_hostapd[1].ifname, device.name)
 
         device.disconnect()
 
@@ -58,8 +57,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[0].ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (self.bss_hostapd[1].ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(self.bss_hostapd[1].ifname, device.name)
 
         # Check that iwd starts transition to BSS 1 in less than 10 seconds.
         # The 10 seconds is longer than needed to scan on just two channels
@@ -80,8 +78,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[1].ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (self.bss_hostapd[0].ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(self.bss_hostapd[0].ifname, device.name)
 
         self.bss_hostapd[1].rekey(device.address)
 

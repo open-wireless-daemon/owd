@@ -52,8 +52,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[0].ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (self.bss_hostapd[1].ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(self.bss_hostapd[1].ifname, device.name)
 
         # Start a channel switch and wait for it to begin
         self.bss_hostapd[1].chan_switch(6, wait=False)

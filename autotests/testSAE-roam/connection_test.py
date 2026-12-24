@@ -45,8 +45,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(hapd_to.ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (hapd_from.ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(hapd_from.ifname, device.name)
 
 
     def validate_connection(self, wd, ft=True, check_used_pmksa=False):

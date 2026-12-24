@@ -38,8 +38,7 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(new.ifname, device.name)
-        self.assertRaises(Exception, testutil.test_ifaces_connected,
-                          (prev.ifname, device.name, True, True))
+        testutil.test_ifaces_disconnected(prev.ifname, device.name)
 
     # FT-over-Air failure, should stay connected
     def test_ft_over_air_failure(self):

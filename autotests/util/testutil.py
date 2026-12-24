@@ -60,12 +60,7 @@ def tx_packets(if0, if1, num):
     for i in range(num):
         tx(sock0, sock1, addr0, addr1)
 
-def test_connected(if0=None, if1=None, group=True, expect_fail=False):
-    if expect_fail:
-        timeout = 0
-    else:
-        timeout = 10
-
+def _probe_ifaces(if0, if1, group, timeout):
     if if0 is None or if1 is None:
         iwd_list = [dev.name for dev in iwd.IWD.get_instance().list_devices()]
 
@@ -98,7 +93,7 @@ def test_connected(if0=None, if1=None, group=True, expect_fail=False):
         while not all(rec):
             r, w, x = select.select([sock0, sock1], [], [], timeout)
             if not r:
-                raise Exception('timeout waiting for packets: ' + repr(rec))
+                break
 
             for s in r:
                 data, src = s.recvfrom(HWSIM_PACKETLEN + 1)
@@ -120,15 +115,23 @@ def test_connected(if0=None, if1=None, group=True, expect_fail=False):
                     raise Exception('duplicate frame ' + str(idx))
 
                 rec[idx] = True
+
+        return rec
     finally:
         sock0.close()
         sock1.close()
+
+def test_ifaces_disconnected(if0, if1):
+    if any(_probe_ifaces(if0, if1, group=True, timeout=1)):
+        raise AssertionError('Unexpected traffic between %s and %s' % (if0, if1))
 
 def test_ifaces_connected(if0=None, if1=None, group=True, expect_fail=False):
     retry = 0
     while True:
         try:
-            test_connected(if0, if1, group, expect_fail)
+            rec = _probe_ifaces(if0, if1, group, 0 if expect_fail else 10)
+            if not all(rec):
+                raise Exception('timeout waiting for packets: ' + repr(rec))
             break
 
         except Exception as e:
