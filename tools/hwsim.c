@@ -130,6 +130,7 @@ struct hwsim_rule {
 	bool bidirectional : 1;
 	bool drop : 1;
 	bool drop_ack : 1;
+	bool ack_only : 1;
 	bool enabled : 1;
 	uint32_t frequency;
 	int priority;
@@ -1224,7 +1225,7 @@ static void process_rules(const struct radio_info_rec *src_radio,
 			rule_entry = rule_entry->next) {
 		struct hwsim_rule *rule = rule_entry->data;
 
-		if (!rule->enabled)
+		if (!rule->enabled || (rule->ack_only && !ack))
 			continue;
 
 		if (!rule->source_any &&
@@ -2772,6 +2773,37 @@ static struct l_dbus_message *rule_property_set_drop_ack(
 	return l_dbus_message_new_method_return(message);
 }
 
+static bool rule_property_get_ack_only(struct l_dbus *dbus,
+					struct l_dbus_message *message,
+					struct l_dbus_message_builder *builder,
+					void *user_data)
+{
+	struct hwsim_rule *rule = user_data;
+	bool bval = rule->ack_only;
+
+	l_dbus_message_builder_append_basic(builder, 'b', &bval);
+
+	return true;
+}
+
+static struct l_dbus_message *rule_property_set_ack_only(
+					struct l_dbus *dbus,
+					struct l_dbus_message *message,
+					struct l_dbus_message_iter *new_value,
+					l_dbus_property_complete_cb_t complete,
+					void *user_data)
+{
+	struct hwsim_rule *rule = user_data;
+	bool bval;
+
+	if (!l_dbus_message_iter_get_variant(new_value, "b", &bval))
+		return dbus_error_invalid_args(message);
+
+	rule->ack_only = bval;
+
+	return l_dbus_message_new_method_return(message);
+}
+
 static void setup_rule_interface(struct l_dbus_interface *interface)
 {
 	l_dbus_interface_method(interface, "Remove", 0, rule_remove, "", "");
@@ -2832,6 +2864,10 @@ static void setup_rule_interface(struct l_dbus_interface *interface)
 					L_DBUS_PROPERTY_FLAG_AUTO_EMIT, "b",
 					rule_property_get_drop_ack,
 					rule_property_set_drop_ack);
+	l_dbus_interface_property(interface, "AckOnly",
+					L_DBUS_PROPERTY_FLAG_AUTO_EMIT, "b",
+					rule_property_get_ack_only,
+					rule_property_set_ack_only);
 }
 
 static void request_name_callback(struct l_dbus *dbus, bool success,
