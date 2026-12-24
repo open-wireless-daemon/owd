@@ -507,15 +507,13 @@ static bool eap_peap_tunnel_handle_request(struct eap_state *eap,
 	struct peap_state *peap_state;
 	uint8_t id;
 
-	if (len > 4 && pkt[4] == EAP_TYPE_EXTENSIONS) {
-		uint16_t pkt_len;
-		uint8_t code = pkt[0];
-
-		if (code != EAP_CODE_REQUEST)
-			return false;
-
-		pkt_len = l_get_be16(pkt + 2);
-		if (pkt_len != len)
+	/*
+	 * Only Extensions requests carry an EAP header in PEAPv0.
+	 * For other methods pkt[4] can be part of the challenge.
+	 */
+	if (len >= EAP_EXTENSIONS_HEADER_LEN && pkt[0] == EAP_CODE_REQUEST &&
+						pkt[4] == EAP_TYPE_EXTENSIONS) {
+		if (l_get_be16(pkt + 2) != len)
 			return false;
 
 		id = pkt[1];
