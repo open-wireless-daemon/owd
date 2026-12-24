@@ -93,8 +93,7 @@ class Test(unittest.TestCase):
         IWD.copy_to_storage('autoconnect.psk', name='TestFT.psk')
 
         cls.bss_hostapd = [ HostapdCLI(config='ft-psk-ccmp-1.conf'),
-                            HostapdCLI(config='ft-psk-ccmp-2.conf'),
-                            HostapdCLI(config='ft-psk-ccmp-3.conf') ]
+                            HostapdCLI(config='ft-psk-ccmp-2.conf') ]
 
         unused = HostapdCLI(config='ft-psk-ccmp-3.conf')
         unused.disable()
@@ -105,7 +104,6 @@ class Test(unittest.TestCase):
 
         cls.bss_hostapd[0].set_address('12:00:00:00:00:01')
         cls.bss_hostapd[1].set_address('12:00:00:00:00:02')
-        cls.bss_hostapd[2].set_address('12:00:00:00:00:03')
 
         HostapdCLI.group_neighbors(*cls.bss_hostapd)
 
