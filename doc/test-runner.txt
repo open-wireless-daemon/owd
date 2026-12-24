@@ -467,17 +467,18 @@ fail in sometimes unexpected ways.
 Starting a shell
 ----------------
 
-The --start,-s option runs the given program inside the test environment
+The --start, -s option runs the given program inside the test environment
 instead of the tests. Use it to get an interactive shell:
 
-	$ sudo ./test-runner -k <kernel> --start /bin/bash
+	$ ./test-runner -k <kernel> --start /bin/bash
 
 The program is started without arguments. The system D-Bus is running and the
 IWD build directories are in PATH, but no radios are created and no hostapd or
 IWD instances are started. The -A and -S options have no effect.
 
-Combine it with --hw to use physical adapters from the shell. If your system is
-setup for USB/PCI passthrough, this allows you to try out different kernels in
-the VM very quickly (no reboots/swapping out kernels on the host system):
+Hardware passthrough requires QEMU. Use --hw with the passthrough configuration
+described above to access physical adapters from the shell. This lets you try
+different kernels without rebooting the host.
 
-	$ sudo ./test-runner -k <kernel> --hw <hw.conf> --start /bin/bash
+	$ sudo ./test-runner -r qemu -k <kernel> --hw passthrough.conf \
+		--start /bin/bash

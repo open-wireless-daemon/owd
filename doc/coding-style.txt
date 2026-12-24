@@ -56,7 +56,7 @@ b = 3;
 
 The only exception to this rule applies when a variable is assigned and then
 checked immediately:
-bss = l_queue_find(bss_list, match_bss, addr);
+bss = l_queue_find(bss_list, bss_match_bssid, addr);
 if (!bss)	// Correct
 	return;
 
@@ -164,9 +164,11 @@ for (i = 0; i < 3; i++) {
 
 M8: Use the ELL memory allocation functions
 ==========================================
-Allocate memory with l_new or l_malloc and release it with l_free. The
-allocation functions abort the program when out of memory, so do not check
-their return value for NULL.
+Use l_new for zero-initialized objects or arrays and l_malloc for
+uninitialized buffers. Release the memory with l_free.
+
+Both abort on allocation failure, so do not check for NULL to detect
+out-of-memory errors. A zero-byte request to l_malloc returns NULL.
 
 Example:
 array = l_new(int, 20);  // correct
@@ -248,9 +250,8 @@ default:  // wrong
 	break;
 }
 
-However if the enum comes from an external header file outside iwd
-we cannot make any assumption of how the enum is defined and this
-rule might not apply.
+This rule may not apply to enums defined in headers outside the project,
+since we do not control which values they define.
 
 
 M13: Check for pointer being NULL
@@ -260,12 +261,12 @@ with "!" operator rather than explicitly compare to NULL.
 
 Example:
 1)
-bss = l_queue_find(bss_list, match_bss, addr);
+bss = l_queue_find(bss_list, bss_match_bssid, addr);
 if (!bss)	// Correct
 	return;
 
 2)
-bss = l_queue_find(bss_list, match_bss, addr);
+bss = l_queue_find(bss_list, bss_match_bssid, addr);
 if (bss == NULL)	// Wrong
 	return;
 
