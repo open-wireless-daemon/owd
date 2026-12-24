@@ -84,7 +84,7 @@ class Test(unittest.TestCase):
         self.assertEqual({
             ifname + '.dns': ['nameserver 192.168.1.2',
                               'nameserver 3ffe:501:ffff:100::2'],
-            ifname + '.domain': ['search test1', 'search test2'],
+            ifname + '.domain': ['search test1 test2'],
         }, testutil.get_resolvconf_entries())
 
         device.disconnect()
