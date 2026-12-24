@@ -8,6 +8,7 @@ from iwd import IWD, SharedCodeAgent, DeviceState
 from iwd import DeviceProvisioning
 from wpas import Wpas
 from hostapd import HostapdCLI
+from medium import FULLMAC, current
 from medium import Medium
 from config import ctx
 from time import time
@@ -223,12 +224,33 @@ class Test(unittest.TestCase):
         self.hapd.wait_for_event('AP-ENABLED')
         IWD.copy_to_storage("existingProfile.psk", "/tmp/ns0/", "ssidCCMP.psk")
 
-        # Start connecting
+        rule = self.medium.rules.create()
+        self.addCleanup(rule.remove)
+        rule.source = self.medium.get_radio('rad1').addresses[0]
+        rule.prefix = 'b0'
+        if current() == FULLMAC:
+            # The firmware models authentication by subtype and reports
+            # a dropped reply as an immediate timeout. Hold it up instead.
+            rule.destination = self.medium.get_radio('rad3').addresses[0]
+            rule.delay = 5000
+        else:
+            # Match the reply to the enrollee, not the ACK of its request.
+            rule.match_offset = 4
+            rule.match = self.device[1].address.replace(':', '')
+            rule.drop = True
+            rule.drop_ack = False
+        rule.match_times = 64
+        rule.enabled = True
+
         self.device[1].autoconnect = True
         self.wd.wait_for_object_condition(self.device[1], 'obj.state == DeviceState.connecting')
+        self.wd.wait_for_object_condition(rule, 'obj.match_times < 64', 5)
+        self.assertEqual(self.device[1].state, DeviceState.connecting)
 
         # We should be able to start DPP despite the connecting state
         self.device[1].dpp_pkex_enroll('secret123', identifier="test")
+        self.wd.wait_for_object_condition(self.device[1], 'obj.state == DeviceState.disconnected')
+        rule.enabled = False
 
         self.start_iwd_pkex_configurator(self.device[0])
         self.assertEqual(self.device[1].state, DeviceState.disconnected)
