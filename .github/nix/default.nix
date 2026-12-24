@@ -66,6 +66,7 @@ let
     globalTimeout = suiteTimeout + 30 * 60;
     nodes.machine = { ... }: {
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
+      boot.kernelParams = lib.optional integration "rcupdate.rcu_expedited=1";
       boot.kernelModules = [
         "af_alg" "algif_hash" "algif_skcipher" "algif_aead"
         "pkcs8_key_parser"
