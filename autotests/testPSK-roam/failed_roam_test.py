@@ -30,9 +30,10 @@ class Test(unittest.TestCase):
         testutil.test_ifaces_connected(hostapd.ifname, device.name)
 
     def verify_roam(self, wd, device, prev, new):
-        from_condition = 'obj.state == DeviceState.roaming'
-        to_condition = 'obj.state == DeviceState.connected'
-        wd.wait_for_object_change(device, from_condition, to_condition)
+        # The roam may have finished by the time we see the roaming event.
+        device.wait_for_event('connected')
+        condition = 'obj.state == DeviceState.connected'
+        wd.wait_for_object_condition(device, condition)
 
         new.wait_for_event('AP-STA-CONNECTED %s' % device.address)
 
