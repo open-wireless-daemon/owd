@@ -99,6 +99,10 @@ class Test(unittest.TestCase):
         unused = HostapdCLI(config='ft-psk-ccmp-3.conf')
         unused.disable()
 
+        # During a channel switch hostapd ignores probes on the old channel.
+        # Send beacons often enough for the short roam scan to see the CSA.
+        cls.bss_hostapd[1].set_value('beacon_int', '10')
+
         cls.bss_hostapd[0].set_address('12:00:00:00:00:01')
         cls.bss_hostapd[1].set_address('12:00:00:00:00:02')
         cls.bss_hostapd[2].set_address('12:00:00:00:00:03')
