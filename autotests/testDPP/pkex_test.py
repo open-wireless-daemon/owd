@@ -212,12 +212,21 @@ class Test(unittest.TestCase):
         self.hapd.wait_for_event('AP-ENABLED')
         IWD.copy_to_storage("existingProfile.psk", "/tmp/ns0/", "ssidCCMP.psk")
 
-        # Start connecting
+        rule = self.hwsim.rules.create()
+        self.addCleanup(rule.remove)
+        rule.source = self.hwsim.get_radio('rad1').addresses[0]
+        rule.prefix = 'b0'
+        rule.drop = True
+        rule.drop_ack = False
+        rule.enabled = True
+
         self.device[1].autoconnect = True
         self.wd.wait_for_object_condition(self.device[1], 'obj.state == DeviceState.connecting')
 
         # We should be able to start DPP despite the connecting state
         self.device[1].dpp_pkex_enroll('secret123', identifier="test")
+        self.wd.wait_for_object_condition(self.device[1], 'obj.state == DeviceState.disconnected')
+        rule.enabled = False
 
         self.start_iwd_pkex_configurator(self.device[0])
         self.assertEqual(self.device[1].state, DeviceState.disconnected)
