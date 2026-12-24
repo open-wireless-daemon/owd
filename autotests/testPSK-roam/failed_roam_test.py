@@ -44,7 +44,9 @@ class Test(unittest.TestCase):
     # FT-over-Air failure, should stay connected
     def test_ft_over_air_failure(self):
         self.rule2.enabled = True
-        self.rule3.enabled = True
+        # Keep BSS 2 above the roam threshold once we reach it.
+        self.rule_bss2.signal = -6000
+        self.rule_bss2.enabled = True
 
         device = self.wd.list_devices(1)[0]
 
