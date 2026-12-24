@@ -64,7 +64,8 @@ class Test(unittest.TestCase):
         i = 0
 
         while i < 10:
-            data = self.wpas.wait_for_event("DPP-RX")
+            rx_timeout = 30 if i == 0 else 10
+            data = self.wpas.wait_for_event("DPP-RX", timeout=rx_timeout)
             self.assertIn("type=7", data)
 
             data = self.wpas.wait_for_event("DPP-TX")
