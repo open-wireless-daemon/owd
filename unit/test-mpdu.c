@@ -82,6 +82,20 @@ static void deauthentication_test(const void *data)
 	assert(MPDU_SEQUENCE_NUMBER(*mpdu) == test->sequence_number);
 }
 
+static void probe_response_test(const void *data)
+{
+	uint8_t frame[40] = { 0x50 };
+
+	/* 24-byte header followed by 12 bytes of fixed fields. */
+	assert(!mpdu_validate(frame, 35));
+	assert(mpdu_validate(frame, 36));
+
+	/* The Order bit adds a four-byte HT Control field. */
+	frame[1] = 0x80;
+	assert(!mpdu_validate(frame, 39));
+	assert(mpdu_validate(frame, 40));
+}
+
 struct test_frame_data {
 	const uint8_t *data;
 	size_t len;
@@ -298,6 +312,8 @@ int main(int argc, char *argv[])
 
 	l_test_add("/Management Frame/Deauthentication Frame 1",
 			deauthentication_test, &deauthentication_test_1);
+	l_test_add("/Management Frame/Probe Response length",
+			probe_response_test, NULL);
 
 	l_test_add("/IE order/Good 1", ie_order_test, &probe_req_good1_data);
 	l_test_add("/IE order/Good 2", ie_order_test, &probe_req_good2_data);
