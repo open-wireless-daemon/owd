@@ -472,10 +472,12 @@ static void resolve_resolvconf_set_domains(struct resolve *resolve,
 	}
 
 	content = l_string_new(0);
+	l_string_append(content, "search");
 
 	for (; *domain_list; domain_list++)
-		l_string_append_printf(content, "search %s\n", *domain_list);
+		l_string_append_printf(content, " %s", *domain_list);
 
+	l_string_append_c(content, '\n');
 	str = l_string_unwrap(content);
 
 	if (resolvconf_invoke(rc->ifname, "domain", str))
