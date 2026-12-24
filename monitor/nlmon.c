@@ -6372,6 +6372,23 @@ static const struct attr_entry control_port_attr_table[] = {
 	{ }
 };
 
+/* Control port TX status includes the Ethernet header. */
+static const struct attr_entry control_port_tx_status_attr_table[] = {
+	{ NL80211_ATTR_FRAME,
+			"Frame", ATTR_BINARY },
+	{ NL80211_ATTR_COOKIE,
+			"Cookie", ATTR_U64 },
+	{ NL80211_ATTR_ACK,
+			"ACK", ATTR_FLAG },
+	{ NL80211_ATTR_WDEV,
+			"Wireless Device", ATTR_U64 },
+	{ NL80211_ATTR_IFINDEX,
+			"Interface Index", ATTR_U32 },
+	{ NL80211_ATTR_WIPHY,
+			"Wiphy", ATTR_U32 },
+	{ }
+};
+
 static const struct attr_entry scan_flag_table[] = {
 	{ NL80211_SCAN_FLAG_LOW_PRIORITY,	"LowPriority",	ATTR_FLAG },
 	{ NL80211_SCAN_FLAG_FLUSH,		"Flush",	ATTR_FLAG },
@@ -7369,6 +7386,10 @@ static void print_message(struct nlmon *nlmon, const struct timeval *tv,
 		switch (cmd) {
 		case NL80211_CMD_CONTROL_PORT_FRAME:
 			print_attributes(0, control_port_attr_table, data, len);
+			break;
+		case NL80211_CMD_CONTROL_PORT_FRAME_TX_STATUS:
+			print_attributes(0, control_port_tx_status_attr_table,
+								data, len);
 			break;
 		default:
 			print_attributes(0, attr_table, data, len);
