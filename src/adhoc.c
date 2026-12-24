@@ -59,6 +59,7 @@ struct adhoc_state {
 	uint32_t group_cipher;
 	uint8_t gtk[CRYPTO_MAX_GTK_LEN];
 	uint8_t gtk_index;
+	bool join_event : 1;
 	bool started : 1;
 	bool open : 1;
 	bool gtk_set : 1;
@@ -144,13 +145,18 @@ static void adhoc_reset(struct adhoc_state *adhoc)
 	l_queue_destroy(adhoc->sta_states, adhoc_sta_free);
 	adhoc->sta_states = NULL;
 
-	adhoc->started = false;
-
-	l_dbus_property_changed(dbus_get_bus(), netdev_get_path(adhoc->netdev),
+	adhoc->join_event = false;
+	if (adhoc->started) {
+		adhoc->started = false;
+		l_dbus_property_changed(dbus_get_bus(),
+						netdev_get_path(adhoc->netdev),
 						IWD_ADHOC_INTERFACE, "Started");
+	}
 
-	if (adhoc->mlme_watch)
+	if (adhoc->mlme_watch) {
 		l_genl_family_unregister(adhoc->nl80211, adhoc->mlme_watch);
+		adhoc->mlme_watch = 0;
+	}
 }
 
 static void adhoc_set_rsn_info(struct adhoc_state *adhoc,
@@ -483,6 +489,20 @@ static void adhoc_station_changed_cb(struct netdev *netdev,
 		adhoc_del_station(adhoc, mac);
 }
 
+static void adhoc_join_update(struct adhoc_state *adhoc)
+{
+	if (!adhoc->sta_watch_id)
+		adhoc->sta_watch_id = netdev_station_watch_add(adhoc->netdev,
+					adhoc_station_changed_cb, adhoc);
+
+	if (adhoc->pending || !adhoc->join_event || adhoc->started)
+		return;
+
+	adhoc->started = true;
+	l_dbus_property_changed(dbus_get_bus(), netdev_get_path(adhoc->netdev),
+						IWD_ADHOC_INTERFACE, "Started");
+}
+
 static void adhoc_join_cb(struct netdev *netdev, int result, void *user_data)
 {
 	struct adhoc_state *adhoc = user_data;
@@ -492,6 +512,7 @@ static void adhoc_join_cb(struct netdev *netdev, int result, void *user_data)
 		l_error("Failed to join adhoc network, %i", result);
 		dbus_pending_reply(&adhoc->pending,
 					dbus_error_failed(adhoc->pending));
+		adhoc_reset(adhoc);
 		return;
 	}
 
@@ -500,11 +521,9 @@ static void adhoc_join_cb(struct netdev *netdev, int result, void *user_data)
 					IF_LINK_MODE_DEFAULT, IF_OPER_UP,
 					NULL, NULL, NULL);
 
-	adhoc->sta_watch_id = netdev_station_watch_add(netdev,
-			adhoc_station_changed_cb, adhoc);
-
 	reply = l_dbus_message_new_method_return(adhoc->pending);
 	dbus_pending_reply(&adhoc->pending, reply);
+	adhoc_join_update(adhoc);
 }
 
 static void adhoc_mlme_notify(struct l_genl_msg *msg, void *user_data)
@@ -517,23 +536,11 @@ static void adhoc_mlme_notify(struct l_genl_msg *msg, void *user_data)
 			ifindex != netdev_get_ifindex(adhoc->netdev))
 		return;
 
-	switch (l_genl_msg_get_command(msg)) {
-	case NL80211_CMD_JOIN_IBSS:
-		/*
-		 * if watch is set the join_ibss_cb has come back. This event
-		 * will come in for each new STA joining the IBSS so we only
-		 * want to set it once
-		 */
-		if (adhoc->sta_watch_id && !adhoc->started) {
-			adhoc->started = true;
+	if (l_genl_msg_get_command(msg) != NL80211_CMD_JOIN_IBSS)
+		return;
 
-			l_dbus_property_changed(dbus_get_bus(),
-						netdev_get_path(adhoc->netdev),
-						IWD_ADHOC_INTERFACE, "Started");
-		}
-
-		break;
-	}
+	adhoc->join_event = true;
+	adhoc_join_update(adhoc);
 }
 
 static struct l_dbus_message *adhoc_dbus_start(struct l_dbus *dbus,
@@ -548,7 +555,10 @@ static struct l_dbus_message *adhoc_dbus_start(struct l_dbus *dbus,
 	struct iovec rsn_ie;
 	uint8_t ie_elems[32];
 
-	if (adhoc->pending)
+	if (adhoc->started)
+		return dbus_error_already_exists(message);
+
+	if (adhoc->pending || adhoc->sta_watch_id)
 		return dbus_error_busy(message);
 
 	if (!l_dbus_message_get_arguments(message, "ss", &ssid, &wpa2_psk))
@@ -591,7 +601,10 @@ static struct l_dbus_message *adhoc_dbus_start_open(struct l_dbus *dbus,
 	struct iovec rsn_ie;
 	uint8_t ie_elems[10];
 
-	if (adhoc->pending)
+	if (adhoc->started)
+		return dbus_error_already_exists(message);
+
+	if (adhoc->pending || adhoc->sta_watch_id)
 		return dbus_error_busy(message);
 
 	if (!l_dbus_message_get_arguments(message, "s", &ssid))
