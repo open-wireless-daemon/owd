@@ -861,18 +861,16 @@ class Device(IWDDBusAbstract):
 
     def start_adhoc(self, ssid, psk=None):
         self._prop_proxy.Set(IWD_DEVICE_INTERFACE, 'Mode', 'ad-hoc')
-        self._adhoc_iface = dbus.Interface(self._bus.get_object(IWD_SERVICE,
-                                            self.device_path),
-                                            IWD_ADHOC_INTERFACE)
+        adhoc = AdHocDevice(self.device_path, namespace=self._namespace)
         if not psk:
-            self._adhoc_iface.StartOpen(ssid, reply_handler=self._success,
-                                        error_handler=self._failure)
+            adhoc._iface.StartOpen(ssid, reply_handler=self._success,
+                                   error_handler=self._failure)
         else:
-            self._adhoc_iface.Start(ssid, psk, reply_handler=self._success,
-                                        error_handler=self._failure)
+            adhoc._iface.Start(ssid, psk, reply_handler=self._success,
+                               error_handler=self._failure)
         self._wait_for_async_op()
 
-        return AdHocDevice(self.device_path)
+        return adhoc
 
     def stop_adhoc(self):
         self._prop_proxy.Set(IWD_DEVICE_INTERFACE, 'Mode', 'station')

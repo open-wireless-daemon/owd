@@ -8,6 +8,7 @@ from time import sleep
 sys.path.append('../util')
 import iwd
 from iwd import IWD
+from validation import wait_for_ibss
 import testutil
 
 class Test(unittest.TestCase):
@@ -22,11 +23,11 @@ class Test(unittest.TestCase):
 
         condition = 'obj.started == True'
         wd.wait_for_object_condition(adhoc1, condition)
+        wait_for_ibss(dev1, dev2)
 
         adhoc2 = dev2.start_adhoc("AdHocNetwork")
 
-        condition = 'obj.started == True'
-        wd.wait_for_object_condition(adhoc1, condition)
+        wd.wait_for_object_condition(adhoc2, condition)
 
         condition = '"%s" in obj.connected_peers' % dev2.address
         wd.wait_for_object_condition(adhoc1, condition)
