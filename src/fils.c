@@ -152,12 +152,12 @@ static int fils_derive_key_data(struct fils_sm *fils)
 	uint8_t data[44];
 	uint8_t *ptr = data;
 	size_t hash_len;
-	struct iovec iov[5];
+	struct iovec iov[4];
 	size_t iov_elems = 0;
 	size_t fils_ft_len = 0;
 	bool sha384;
 	size_t ie_len;
-	uint8_t *rsne = NULL;
+	uint8_t *rsne;
 	uint8_t oci[6];
 
 	rmsk = erp_get_rmsk(fils->erp, &rmsk_len);
@@ -266,9 +266,8 @@ static int fils_derive_key_data(struct fils_sm *fils)
 	iov[iov_elems].iov_base = ie_tlv_builder_finalize(&builder, &ie_len);
 	iov[iov_elems].iov_len = ie_len;
 	iov_elems++;
-	iov[iov_elems].iov_base = fils->hs->supplicant_ie;
-	iov[iov_elems].iov_len = fils->hs->supplicant_ie[1] + 2;
-	iov_elems++;
+
+	rsne = fils->hs->supplicant_ie;
 
 	if (fils->hs->mde) {
 		struct ie_rsn_info rsn_info;
@@ -291,21 +290,20 @@ static int fils_derive_key_data(struct fils_sm *fils)
 		iov[iov_elems].iov_len = fils->hs->mde[1] + 2;
 		iov_elems++;
 
-		if (ie_parse_rsne_from_data(fils->hs->supplicant_ie,
-						fils->hs->supplicant_ie[1] + 2,
-						&rsn_info) < 0)
+		if (ie_parse_rsne_from_data(rsne, rsne[1] + 2, &rsn_info) < 0)
 			return -EPROTO;
 
 		rsn_info.num_pmkids = 1;
 		rsn_info.pmkids = fils->hs->pmk_r1_name;
 
 		rsne = alloca(256);
-		ie_build_rsne(&rsn_info, rsne);
-
-		iov[iov_elems].iov_base = rsne;
-		iov[iov_elems].iov_len = rsne[1] + 2;
-		iov_elems += 1;
+		if (!ie_build_rsne(&rsn_info, rsne))
+			return -EPROTO;
 	}
+
+	iov[iov_elems].iov_base = rsne;
+	iov[iov_elems].iov_len = rsne[1] + 2;
+	iov_elems++;
 
 	/*
 	 * IEEE 802.11 Section 12.11.2.6.2
