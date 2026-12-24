@@ -1,16 +1,46 @@
 #!/usr/bin/python3
 
-import unittest
+import os
+import select
+import socket
 import sys
+import time
+import unittest
+from configparser import ConfigParser
+
+from pyroute2.netlink import genlmsg
+from pyroute2.netlink.generic import GenericNetlinkSocket
+from pyroute2.netlink.nl80211 import NL80211_CMD_TRIGGER_SCAN
 
 sys.path.append('../util')
 from iwd import IWD
 from iwd import PSKAgent
 from hwsim import Hwsim
-import os
-from configparser import ConfigParser
+
+class ScanEvent(genlmsg):
+    # pyroute2's nl80211cmd returns the frequency list as a hex dump.
+    nla_map = (
+        (3, 'NL80211_ATTR_IFINDEX', 'uint32'),
+        (44, 'NL80211_ATTR_SCAN_FREQUENCIES', '*uint32'),
+    )
 
 class Test(unittest.TestCase):
+    def wait_for_scan_trigger(self, nl, device):
+        ifindex = socket.if_nametoindex(device.name)
+        deadline = time.monotonic() + 10
+        while True:
+            timeout = deadline - time.monotonic()
+            if timeout <= 0 or not select.select([nl], [], [], timeout)[0]:
+                self.fail('No scan trigger for %s' % device.name)
+
+            # nl.get() can buffer later events, hiding them from select().
+            for event in nl.marshal.parse(nl.recv(65536)):
+                if event['cmd'] != NL80211_CMD_TRIGGER_SCAN:
+                    continue
+                if event.get_attr('NL80211_ATTR_IFINDEX') != ifindex:
+                    continue
+                return event.get_attr('NL80211_ATTR_SCAN_FREQUENCIES', [])
+
     def connect_network(self, wd, device, network):
         ordered_network = device.get_ordered_network(network, full_scan=True)
 
@@ -161,26 +191,23 @@ class Test(unittest.TestCase):
         with open('/tmp/iwd/.known_network.freq', 'w') as f:
             config.write(f)
 
+        # A beacon received before the first retune can let us autoconnect
+        # on 2412 MHz. Leave only the 5 GHz AP for the full scan to find.
+        self.ssidccmp_2g_rule.drop = True
+        self.addCleanup(setattr, self.ssidccmp_2g_rule, 'drop', False)
+
         self.wd = IWD(True)
 
         devices = self.wd.list_devices(1)
         device = devices[0]
 
-        device.autoconnect = True
-
-        device.wait_for_event("autoconnect_quick")
-
-        condition = "obj.scanning == True"
-        self.wd.wait_for_object_condition(device, condition)
-
-        condition = "obj.scanning == False"
-        self.wd.wait_for_object_condition(device, condition)
-
-        #
-        # Check that the quick scan didn't return any results
-        #
-        with self.assertRaises(Exception):
-            device.get_ordered_network("ssidCCMP", scan_if_needed=False)
+        with GenericNetlinkSocket() as nl:
+            nl.bind('nl80211', ScanEvent)
+            nl.add_membership('scan')
+            device.autoconnect = True
+            device.wait_for_event("autoconnect_quick")
+            freqs = self.wait_for_scan_trigger(nl, device)
+            self.assertCountEqual(freqs, [2417, 2422, 2427, 2432, 2437])
 
         device.wait_for_event("autoconnect_full")
 
