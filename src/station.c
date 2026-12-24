@@ -148,6 +148,7 @@ struct station {
 	bool autoconnect : 1;
 	bool autoconnect_can_start : 1;
 	bool netconfig_after_roam : 1;
+	bool retry_after_disconnect : 1;
 };
 
 struct anqp_entry {
@@ -2289,15 +2290,8 @@ static bool station_can_fast_transition(struct station *station,
 	return true;
 }
 
-static void station_disconnect_on_netconfig_failed(struct netdev *netdev,
-							bool success,
-							void *user_data)
+static void station_netconfig_failed(struct station *station)
 {
-	struct station *station = user_data;
-
-	if (station_try_next_bss(station))
-		return;
-
 	if (station->connect_pending) {
 		struct l_dbus_message *reply = dbus_error_failed(
 						station->connect_pending);
@@ -2311,10 +2305,47 @@ static void station_disconnect_on_netconfig_failed(struct netdev *netdev,
 	station_enter_state(station, STATION_STATE_AUTOCONNECT_FULL);
 }
 
+static void station_disconnect_cb(struct netdev *netdev, bool success,
+					void *user_data)
+{
+	struct station *station = user_data;
+
+	l_debug("%u, success: %d",
+			netdev_get_ifindex(station->netdev), success);
+
+	if (station->retry_after_disconnect) {
+		station->retry_after_disconnect = false;
+
+		if (!station_try_next_bss(station))
+			station_netconfig_failed(station);
+
+		return;
+	}
+
+	if (station->disconnect_pending) {
+		struct l_dbus_message *reply;
+
+		if (success) {
+			reply = l_dbus_message_new_method_return(
+						station->disconnect_pending);
+			l_dbus_message_set_arguments(reply, "");
+		} else
+			reply = dbus_error_failed(station->disconnect_pending);
+
+		dbus_pending_reply(&station->disconnect_pending, reply);
+	}
+
+	station_enter_state(station, STATION_STATE_DISCONNECTED);
+
+	if (station->autoconnect)
+		station_enter_state(station, STATION_STATE_AUTOCONNECT_QUICK);
+}
+
 static void station_netconfig_event_handler(enum netconfig_event event,
 							void *user_data)
 {
 	struct station *station = user_data;
+	int r;
 
 	switch (event) {
 	case NETCONFIG_EVENT_CONNECTED:
@@ -2332,9 +2363,13 @@ static void station_netconfig_event_handler(enum netconfig_event event,
 		network_blacklist_add(station->connected_network,
 						station->connected_bss);
 
-		netdev_disconnect(station->netdev,
-					station_disconnect_on_netconfig_failed,
-					station);
+		r = netdev_disconnect(station->netdev, station_disconnect_cb,
+								station);
+		if (!r)
+			station->retry_after_disconnect = true;
+		else if (r != -EINPROGRESS)
+			station_netconfig_failed(station);
+
 		break;
 	default:
 		l_error("station: Unsupported netconfig event: %d.", event);
@@ -4286,33 +4321,6 @@ static void station_reconnect(struct station *station)
 				station);
 }
 
-static void station_disconnect_cb(struct netdev *netdev, bool success,
-					void *user_data)
-{
-	struct station *station = user_data;
-
-	l_debug("%u, success: %d",
-			netdev_get_ifindex(station->netdev), success);
-
-	if (station->disconnect_pending) {
-		struct l_dbus_message *reply;
-
-		if (success) {
-			reply = l_dbus_message_new_method_return(
-						station->disconnect_pending);
-			l_dbus_message_set_arguments(reply, "");
-		} else
-			reply = dbus_error_failed(station->disconnect_pending);
-
-		dbus_pending_reply(&station->disconnect_pending, reply);
-	}
-
-	station_enter_state(station, STATION_STATE_DISCONNECTED);
-
-	if (station->autoconnect)
-		station_enter_state(station, STATION_STATE_AUTOCONNECT_QUICK);
-}
-
 int station_disconnect(struct station *station)
 {
 	if (station->state == STATION_STATE_DISCONNECTING)
@@ -4320,6 +4328,10 @@ int station_disconnect(struct station *station)
 
 	if (!station->connected_bss)
 		return -ENOTCONN;
+
+	if (station->connect_pending)
+		dbus_pending_reply(&station->connect_pending,
+				dbus_error_aborted(station->connect_pending));
 
 	/*
 	 * If the disconnect somehow fails we won't know if we're still
@@ -4329,6 +4341,12 @@ int station_disconnect(struct station *station)
 	station_reset_connection_state(station);
 
 	station_enter_state(station, STATION_STATE_DISCONNECTING);
+
+	/* Netconfig already queued the disconnect. Cancel just the retry. */
+	if (station->retry_after_disconnect) {
+		station->retry_after_disconnect = false;
+		return 0;
+	}
 
 	if (netdev_disconnect(station->netdev,
 					station_disconnect_cb, station) < 0)
