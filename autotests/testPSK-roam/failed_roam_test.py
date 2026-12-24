@@ -99,11 +99,10 @@ class Test(unittest.TestCase):
 
         self.connect(self.wd, device, self.bss_hostapd[0])
 
-        # IWD should connect, then attempt a roam to BSS 1, which should
-        # fail and cause a fallback to reassociation
+        # BSS 2 should still rank first after it rejects FT.
         device.wait_for_event('ft-fallback-to-reassoc', timeout=60)
-        device.wait_for_event('roaming', timeout=60)
-
+        self.wd.wait_for_object_condition(device, 'obj.state == DeviceState.roaming')
+        self.assertTrue(device.event_ocurred('roaming'))
         self.verify_roam(self.wd, device, self.bss_hostapd[0], self.bss_hostapd[2])
 
         # Trigger another roam
