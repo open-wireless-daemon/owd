@@ -34,54 +34,34 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.connected'
         wd.wait_for_object_condition(device, condition)
 
-    def test_not_acked_commit(self):
-        #
-        # TODO: This merely forces group 19 by acting as a 'buggy' AP. This is
-        # needed because the hwsim rule only matches once and must be matched
-        # on the first commit, not during group negotiation.
-        #
+    def check_missing_ack(self, match):
         self.hostapd.set_value('vendor_elements', 'dd0cf4f5e8050500000000000000')
         self.hostapd.reload()
 
         hwsim = Hwsim()
-        bss_radio = hwsim.get_radio('rad0')
+        rule = hwsim.rules.create()
+        self.addCleanup(rule.remove)
 
-        rule0 = hwsim.rules.create()
-        rule0.source = bss_radio.addresses[0]
-        rule0.drop = True
-        rule0.prefix = 'b0'
-        rule0.match = '01 00 00 00 13 00'
-        rule0.match_offset = 26
-        rule0.match_times = 1
-        rule0.drop_ack = True
-        rule0.enabled = True
+        # An ACK uses the original frame's bytes with the radios reversed.
+        rule.source = hwsim.get_radio('rad0').addresses[0]
+        rule.ack_only = True
+        rule.drop = True
+        rule.prefix = 'b0'
+        rule.match = match
+        rule.match_offset = 26
+        rule.match_times = 1
+        rule.enabled = True
 
         wd = IWD(True)
         self.validate_connection(wd)
+        self.assertEqual(rule.match_times, 0)
 
-        rule0.remove()
+    def test_not_acked_commit(self):
+        # Match the group 19 Commit after group negotiation.
+        self.check_missing_ack('01 00 00 00 13 00')
 
     def test_sta_confirm_not_acked(self):
-        self.hostapd.set_value('vendor_elements', 'dd0cf4f5e8050500000000000000')
-        self.hostapd.reload()
-
-        hwsim = Hwsim()
-        bss_radio = hwsim.get_radio('rad0')
-
-        rule0 = hwsim.rules.create()
-        rule0.source = bss_radio.addresses[0]
-        rule0.drop = True
-        rule0.prefix = 'b0'
-        rule0.match = '02 00 00 00'
-        rule0.match_offset = 26
-        rule0.match_times = 1
-        rule0.drop_ack = True
-        rule0.enabled = True
-
-        wd = IWD(True)
-        self.validate_connection(wd)
-
-        rule0.remove()
+        self.check_missing_ack('02 00 00 00')
 
     def setUp(self):
         self.hostapd = HostapdCLI(config='ssidSAE.conf')

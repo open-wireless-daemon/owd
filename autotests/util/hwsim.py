@@ -160,7 +160,8 @@ class Rule(HwsimDBusAbstract):
 
     @property
     def match_times(self):
-        return self._properties['MatchTimes']
+        # hwsim decrements this without emitting PropertiesChanged.
+        return self._prop_proxy.Get(self._iface_name, 'MatchTimes')
 
     @match_times.setter
     def match_times(self, value):
@@ -173,6 +174,14 @@ class Rule(HwsimDBusAbstract):
     @drop_ack.setter
     def drop_ack(self, value):
         self._prop_proxy.Set(self._iface_name, 'DropAck', value)
+
+    @property
+    def ack_only(self):
+        return bool(self._properties['AckOnly'])
+
+    @ack_only.setter
+    def ack_only(self, value):
+        self._prop_proxy.Set(self._iface_name, 'AckOnly', dbus.Boolean(value))
 
     @property
     def match(self):
