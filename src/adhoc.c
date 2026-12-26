@@ -664,8 +664,11 @@ static struct l_dbus_message *adhoc_dbus_stop(struct l_dbus *dbus,
 	if (adhoc->pending)
 		return dbus_error_busy(message);
 
-	/* already stopped, no-op */
-	if (!adhoc->started)
+	/*
+	 * The kernel accepts the join some time before it reports it, so
+	 * started may still be unset when there is a join to leave.
+	 */
+	if (!adhoc->sta_watch_id)
 		return l_dbus_message_new_method_return(message);
 
 	if (netdev_leave_adhoc(adhoc->netdev, adhoc_leave_cb, adhoc))
