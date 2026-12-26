@@ -2343,6 +2343,39 @@ bad_frame:
 		l_error("Sending error (Re)Association Response failed");
 }
 
+static void ap_deauth_sent_cb(int err, void *user_data)
+{
+	if (err)
+		l_debug("AP Deauthentication failed: %s (%i)",
+						strerror(-err), -err);
+}
+
+/* 802.11-2016 11.3.4.1 */
+static void ap_reject_class2_frame(struct ap_state *ap, const uint8_t *dest)
+{
+	const uint8_t *addr = netdev_get_address(ap->netdev);
+	uint8_t buf[sizeof(struct mmpdu_header) +
+				sizeof(struct mmpdu_deauthentication)] = {};
+	struct mmpdu_header *mpdu = (void *) buf;
+	struct mmpdu_deauthentication *deauth;
+
+	if (!util_is_valid_sta_address(dest))
+		return;
+
+	mpdu->fc.type = MPDU_TYPE_MANAGEMENT;
+	mpdu->fc.subtype = MPDU_MANAGEMENT_SUBTYPE_DEAUTHENTICATION;
+	memcpy(mpdu->address_1, dest, 6);
+	memcpy(mpdu->address_2, addr, 6);
+	memcpy(mpdu->address_3, addr, 6);
+
+	deauth = (void *) mmpdu_body(mpdu);
+	l_put_le16(MMPDU_REASON_CODE_CLASS2_FRAME_FROM_NONAUTH_STA,
+						&deauth->reason_code);
+
+	ap_send_mgmt_frame(ap, mpdu, mmpdu_header_len(mpdu) + sizeof(*deauth),
+				ap_deauth_sent_cb, NULL);
+}
+
 /* 802.11-2016 9.3.3.6 */
 static void ap_assoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 				size_t body_len, int rssi, void *user_data)
@@ -2361,12 +2394,7 @@ static void ap_assoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 
 	sta = l_queue_find(ap->sta_states, ap_sta_match_addr, from);
 	if (!sta) {
-		if (!ap_assoc_resp(ap, NULL, from,
-				MMPDU_REASON_CODE_STA_REQ_ASSOC_WITHOUT_AUTH,
-				false, hdr, body + body_len - (void *) hdr,
-				NULL, ap_fail_assoc_resp_cb))
-			l_error("Sending error Association Response failed");
-
+		ap_reject_class2_frame(ap, from);
 		return;
 	}
 
@@ -2384,7 +2412,6 @@ static void ap_reassoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 	const uint8_t *from = hdr->address_2;
 	const struct mmpdu_reassociation_request *req = body;
 	const uint8_t *bssid = netdev_get_address(ap->netdev);
-	int err;
 
 	l_info("AP Reassociation Request from %s",
 		util_address_to_string(from));
@@ -2395,25 +2422,23 @@ static void ap_reassoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 
 	sta = l_queue_find(ap->sta_states, ap_sta_match_addr, from);
 	if (!sta) {
-		err = MMPDU_REASON_CODE_STA_REQ_ASSOC_WITHOUT_AUTH;
-		goto bad_frame;
+		ap_reject_class2_frame(ap, from);
+		return;
 	}
 
 	if (memcmp(req->current_ap_address, bssid, 6)) {
-		err = MMPDU_REASON_CODE_UNSPECIFIED;
-		goto bad_frame;
+		if (!ap_assoc_resp(ap, NULL, from,
+				MMPDU_REASON_CODE_UNSPECIFIED,
+				true, hdr, body + body_len - (void *) hdr,
+				NULL, ap_fail_assoc_resp_cb))
+			l_error("Sending error Reassociation Response failed");
+
+		return;
 	}
 
 	ap_assoc_reassoc(sta, true, &req->capability,
 				L_LE16_TO_CPU(req->listen_interval),
 				req->ies, body_len - sizeof(*req), hdr);
-	return;
-
-bad_frame:
-	if (!ap_assoc_resp(ap, NULL, from, err, true,
-				hdr, body + body_len - (void *) hdr,
-				NULL, ap_fail_assoc_resp_cb))
-		l_error("Sending error Reassociation Response failed");
 }
 
 static void ap_probe_resp_cb(int err, void *user_data)
