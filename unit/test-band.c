@@ -494,8 +494,12 @@ static void band_test_he(const void *data)
 	l_queue_push_tail(band->he_capabilities,
 				(void*)&(he_data->capabilities));
 
+	/*
+	 * The length byte counts the extension ID, which callers have
+	 * already skipped along with the tag and length.
+	 */
 	assert(ie_validate_he_capabilities(he_data->he_capabilities + 2,
-					he_data->he_capabilities[0]));
+					he_data->he_capabilities[0] - 1));
 
 	ret = band_estimate_he_rx_rate(band, he_data->he_capabilities + 2,
 					he_data->rssi, &rate);
@@ -506,6 +510,43 @@ static void band_test_he(const void *data)
 
 	l_queue_destroy(band->he_capabilities, NULL);
 	l_free(band);
+}
+
+/*
+ * The body passed to the validator is 6 bytes of MAC capabilities, 11 of
+ * PHY capabilities and 4 for each MCS map present. Check that an element
+ * with no optional fields after the MCS maps is accepted, and that one
+ * byte less is not.
+ */
+static void band_test_he_length(const void *data)
+{
+	static const uint8_t he_80[] = {
+		HE_MAC_CAPA, HE_PHY_CAPA(0x04),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1)
+	};
+	static const uint8_t he_160[] = {
+		HE_MAC_CAPA, HE_PHY_CAPA(0x0c),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1)
+	};
+	static const uint8_t he_80p80[] = {
+		HE_MAC_CAPA, HE_PHY_CAPA(0x1c),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1),
+		MCS_UNSUP, HE_MCS_SET(MCS7, 1)
+	};
+
+	assert(sizeof(he_80) == 21);
+	assert(ie_validate_he_capabilities(he_80, 21));
+	assert(!ie_validate_he_capabilities(he_80, 20));
+
+	assert(sizeof(he_160) == 25);
+	assert(ie_validate_he_capabilities(he_160, 25));
+	assert(!ie_validate_he_capabilities(he_160, 24));
+
+	assert(sizeof(he_80p80) == 29);
+	assert(ie_validate_he_capabilities(he_80p80, 29));
+	assert(!ie_validate_he_capabilities(he_80p80, 28));
 }
 
 struct oci2freq_data {
@@ -731,6 +772,8 @@ int main(int argc, char *argv[])
 					&he_all_mcs_unsupported);
 	l_test_add("/band/HE/test/low RSSI", band_test_he,
 					&he_test_5_low_rssi);
+	l_test_add("/band/HE/test/minimum lengths", band_test_he_length,
+							NULL);
 
 	l_test_add("/band/oci2freq 1", test_oci2freq, &oci2freq_data_1);
 	l_test_add("/band/oci2freq 2", test_oci2freq, &oci2freq_data_2);
