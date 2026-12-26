@@ -1907,7 +1907,7 @@ static void ap_fail_assoc_resp_cb(int err, void *user_data)
 
 static uint32_t ap_assoc_resp(struct ap_state *ap, struct sta_state *sta,
 				const uint8_t *dest,
-				enum mmpdu_reason_code status_code,
+				enum mmpdu_status_code status_code,
 				bool reassoc, const struct mmpdu_header *req,
 				size_t req_len,
 				const struct ie_fils_ip_addr_request_info *
@@ -2101,7 +2101,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 	size_t ssid_len = 0;
 	_auto_(l_uintset_free) struct l_uintset *rates = NULL;
 	struct ie_rsn_info rsn_info;
-	int err;
+	enum mmpdu_status_code status;
 	struct ie_tlv_iter iter;
 	_auto_(l_free) uint8_t *wsc_data = NULL;
 	ssize_t wsc_data_len;
@@ -2112,7 +2112,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 		return;
 
 	if (reassoc && !sta->associated) {
-		err = MMPDU_REASON_CODE_CLASS3_FRAME_FROM_NONASSOC_STA;
+		status = MMPDU_STATUS_CODE_NO_ASSOC_EXISTS;
 		goto unsupported;
 	}
 
@@ -2130,7 +2130,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 		case IE_TYPE_SUPPORTED_RATES:
 		case IE_TYPE_EXTENDED_SUPPORTED_RATES:
 			if (ap_parse_supported_rates(&iter, &rates) < 0) {
-				err = MMPDU_REASON_CODE_INVALID_IE;
+				status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 				goto bad_frame;
 			}
 
@@ -2147,7 +2147,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 				break;
 
 			if (ie_parse_rsne(&iter, &rsn_info) < 0) {
-				err = MMPDU_REASON_CODE_INVALID_IE;
+				status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 				goto bad_frame;
 			}
 
@@ -2166,7 +2166,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 			break;
 		case IE_TYPE_HT_CAPABILITIES:
 			if (ie_tlv_iter_get_length(&iter) != 26) {
-				err = MMPDU_REASON_CODE_INVALID_IE;
+				status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 				goto bad_frame;
 			}
 
@@ -2180,12 +2180,12 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 	if (!rates || !ssid || (!wsc_data && !rsn) ||
 			ssid_len != strlen(ap->ssid) ||
 			memcmp(ssid, ap->ssid, ssid_len)) {
-		err = MMPDU_REASON_CODE_INVALID_IE;
+		status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 		goto bad_frame;
 	}
 
 	if (!ap_common_rates(ap->rates, rates)) {
-		err = MMPDU_REASON_CODE_UNSPECIFIED;
+		status = MMPDU_STATUS_CODE_REFUSED_RATE_MISMATCH;
 		goto unsupported;
 	}
 
@@ -2197,20 +2197,20 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 
 		if (wsc_parse_association_request(wsc_data, wsc_data_len,
 							&wsc_req) < 0) {
-			err = MMPDU_REASON_CODE_INVALID_IE;
+			status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 			goto bad_frame;
 		}
 
 		if (wsc_req.request_type !=
 				WSC_REQUEST_TYPE_ENROLLEE_OPEN_8021X) {
-			err = MMPDU_REASON_CODE_INVALID_IE;
+			status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
 			goto bad_frame;
 		}
 
 		if (!ap->wsc_pbc_timeout) {
 			l_debug("WSC association from %s but we're not in "
 				"PBC mode", util_address_to_string(sta->addr));
-			err = MMPDU_REASON_CODE_UNSPECIFIED;
+			status = MMPDU_STATUS_CODE_UNSPECIFIED;
 			goto bad_frame;
 		}
 
@@ -2218,7 +2218,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 			l_debug("%s tried to register as enrollee but we "
 				"don't have their Probe Request record",
 				util_address_to_string(sta->addr));
-			err = MMPDU_REASON_CODE_UNSPECIFIED;
+			status = MMPDU_STATUS_CODE_UNSPECIFIED;
 			goto bad_frame;
 		}
 
@@ -2231,7 +2231,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 			l_debug("Session overlap during %s's attempt to "
 				"register as WSC enrollee",
 				util_address_to_string(sta->addr));
-			err = MMPDU_REASON_CODE_UNSPECIFIED;
+			status = MMPDU_STATUS_CODE_UNSPECIFIED;
 			goto bad_frame;
 		}
 
@@ -2252,23 +2252,23 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 		ap_wsc_exit_pbc(ap);
 	} else {
 		if (rsn_info.mfpr && rsn_info.spp_a_msdu_required) {
-			err = MMPDU_REASON_CODE_UNSPECIFIED;
+			status = MMPDU_STATUS_CODE_INVALID_RSNE_CAP;
 			goto unsupported;
 		}
 
 		if (__builtin_popcount(rsn_info.pairwise_ciphers) != 1 ||
 				!(rsn_info.pairwise_ciphers & ap->ciphers)) {
-			err = MMPDU_REASON_CODE_INVALID_PAIRWISE_CIPHER;
+			status = MMPDU_STATUS_CODE_INVALID_PAIRWISE_CIPHER;
 			goto unsupported;
 		}
 
 		if (rsn_info.akm_suites != IE_RSN_AKM_SUITE_PSK) {
-			err = MMPDU_REASON_CODE_INVALID_AKMP;
+			status = MMPDU_STATUS_CODE_INVALID_AKMP;
 			goto unsupported;
 		}
 
 		if (rsn_info.group_cipher != ap->group_cipher) {
-			err = MMPDU_REASON_CODE_INVALID_GROUP_CIPHER;
+			status = MMPDU_STATUS_CODE_INVALID_GROUP_CIPHER;
 			goto unsupported;
 		}
 	}
@@ -2308,11 +2308,12 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 		sta->assoc_rsne = NULL;
 	}
 
-	sta->assoc_resp_cmd_id = ap_assoc_resp(ap, sta, sta->addr, 0, reassoc,
-						req, (void *) ies + ies_len -
-						(void *) req, fils_ip_req ?
-						&fils_ip_req_info : NULL,
-						ap_success_assoc_resp_cb);
+	sta->assoc_resp_cmd_id = ap_assoc_resp(ap, sta, sta->addr,
+					MMPDU_STATUS_CODE_SUCCESS, reassoc,
+					req, (void *) ies + ies_len -
+					(void *) req, fils_ip_req ?
+					&fils_ip_req_info : NULL,
+					ap_success_assoc_resp_cb);
 	if (!sta->assoc_resp_cmd_id)
 		l_error("Sending success (Re)Association Response failed");
 
@@ -2337,7 +2338,7 @@ bad_frame:
 	else if (sta->associated)
 		ap_stop_handshake(sta);
 
-	if (!ap_assoc_resp(ap, sta, sta->addr, err, reassoc,
+	if (!ap_assoc_resp(ap, sta, sta->addr, status, reassoc,
 				req, (void *) ies + ies_len - (void *) req,
 				NULL, ap_fail_assoc_resp_cb))
 		l_error("Sending error (Re)Association Response failed");
@@ -2428,7 +2429,7 @@ static void ap_reassoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 
 	if (memcmp(req->current_ap_address, bssid, 6)) {
 		if (!ap_assoc_resp(ap, NULL, from,
-				MMPDU_REASON_CODE_UNSPECIFIED,
+				MMPDU_STATUS_CODE_NO_ASSOC_EXISTS,
 				true, hdr, body + body_len - (void *) hdr,
 				NULL, ap_fail_assoc_resp_cb))
 			l_error("Sending error Reassociation Response failed");
@@ -2600,7 +2601,7 @@ static void ap_auth_reply_cb(int err, void *user_data)
 }
 
 static void ap_auth_reply(struct ap_state *ap, const uint8_t *dest,
-				enum mmpdu_reason_code status_code)
+				enum mmpdu_status_code status_code)
 {
 	const uint8_t *addr = netdev_get_address(ap->netdev);
 	uint8_t mpdu_buf[64];
@@ -2655,7 +2656,7 @@ static void ap_auth_cb(const struct mmpdu_header *hdr, const void *body,
 				break;
 
 		if (i == ap->authorized_macs_num) {
-			ap_auth_reply(ap, from, MMPDU_REASON_CODE_UNSPECIFIED);
+			ap_auth_reply(ap, from, MMPDU_STATUS_CODE_UNSPECIFIED);
 			return;
 		}
 	}
@@ -2663,12 +2664,12 @@ static void ap_auth_cb(const struct mmpdu_header *hdr, const void *body,
 	/* Only Open System authentication implemented here */
 	if (L_LE16_TO_CPU(auth->algorithm) !=
 			MMPDU_AUTH_ALGO_OPEN_SYSTEM) {
-		ap_auth_reply(ap, from, MMPDU_REASON_CODE_UNSPECIFIED);
+		ap_auth_reply(ap, from, MMPDU_STATUS_CODE_UNSUP_AUTH_ALG);
 		return;
 	}
 
 	if (L_LE16_TO_CPU(auth->transaction_sequence) != 1) {
-		ap_auth_reply(ap, from, MMPDU_REASON_CODE_UNSPECIFIED);
+		ap_auth_reply(ap, from, MMPDU_STATUS_CODE_TRANS_SEQ_ERROR);
 		return;
 	}
 
@@ -2709,7 +2710,7 @@ static void ap_auth_cb(const struct mmpdu_header *hdr, const void *body,
 	 */
 
 done:
-	ap_auth_reply(ap, from, 0);
+	ap_auth_reply(ap, from, MMPDU_STATUS_CODE_SUCCESS);
 }
 
 /* 802.11-2016 9.3.3.13 (frame format), 802.11-2016 11.3.4.5 (MLME/SME) */
