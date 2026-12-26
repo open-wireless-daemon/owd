@@ -78,6 +78,7 @@ enum dpp_state {
 	DPP_STATE_PKEX_EXCHANGE,
 	DPP_STATE_PKEX_COMMIT_REVEAL,
 	DPP_STATE_AUTHENTICATING,
+	DPP_STATE_WAIT_CONFIRM_ACK,
 	DPP_STATE_CONFIGURING,
 };
 
@@ -97,6 +98,12 @@ struct pkex_agent {
 	char *path;
 	unsigned int disconnect_watch;
 	uint32_t pending_id;
+};
+
+struct dpp_frame_cmd {
+	uint64_t wdev_id;
+	uint32_t id;
+	struct l_queue *early_status;
 };
 
 struct dpp_sm {
@@ -165,6 +172,7 @@ struct dpp_sm {
 
 	struct dpp_configuration *config;
 	uint32_t connect_scan_id;
+	struct dpp_frame_cmd *frame_cmd;
 	uint64_t frame_cookie;
 	uint8_t frame_retry;
 	void *frame_pending;
@@ -194,6 +202,7 @@ struct dpp_sm {
 
 	bool mcast_support : 1;
 	bool roc_started : 1;
+	bool have_frame_cookie : 1;
 	bool channel_switch : 1;
 	bool mutual_auth : 1;
 	bool autoconnect : 1;
@@ -471,6 +480,17 @@ static void dpp_free_auth_data(struct dpp_sm *dpp)
 
 }
 
+static void dpp_clear_pending_frame(struct dpp_sm *dpp)
+{
+	dpp->frame_cmd = NULL;
+	dpp->have_frame_cookie = false;
+
+	l_timeout_remove(dpp->retry_timeout);
+	dpp->retry_timeout = NULL;
+	l_free(dpp->frame_pending);
+	dpp->frame_pending = NULL;
+}
+
 static void dpp_reset(struct dpp_sm *dpp)
 {
 	struct station *station = station_find(netdev_get_ifindex(dpp->netdev));
@@ -510,15 +530,7 @@ static void dpp_reset(struct dpp_sm *dpp)
 		dpp->peer_asn1 = NULL;
 	}
 
-	if (dpp->frame_pending) {
-		l_free(dpp->frame_pending);
-		dpp->frame_pending = NULL;
-	}
-
-	if (dpp->retry_timeout) {
-		l_timeout_remove(dpp->retry_timeout);
-		dpp->retry_timeout = NULL;
-	}
+	dpp_clear_pending_frame(dpp);
 
 	if (dpp->pkex_scan_id) {
 		scan_cancel(dpp->wdev_id, dpp->pkex_scan_id);
@@ -533,7 +545,7 @@ static void dpp_reset(struct dpp_sm *dpp)
 	dpp->state = DPP_STATE_NOTHING;
 	dpp->new_freq = 0;
 	dpp->frame_retry = 0;
-	dpp->frame_cookie = 0;
+	dpp->channel_switch = false;
 	dpp->pkex_version = 0;
 
 	explicit_bzero(dpp->r_nonce, dpp->nonce_len);
@@ -592,25 +604,26 @@ static void dpp_free(struct dpp_sm *dpp)
 	l_free(dpp);
 }
 
-static void dpp_send_frame_cb(struct l_genl_msg *msg, void *user_data)
+static void dpp_tx_status_free(void *data)
 {
-	struct dpp_sm *dpp = user_data;
-	int err = l_genl_msg_get_error(msg);
-
-	if (err < 0) {
-		l_error("Error sending frame (%d)", err);
-		return;
-	}
-
-	if (nl80211_parse_attrs(msg, NL80211_ATTR_COOKIE, &dpp->frame_cookie,
-				NL80211_ATTR_UNSPEC) < 0)
-		l_error("Error parsing frame cookie");
+	l_genl_msg_unref(data);
 }
+
+static void dpp_frame_cmd_free(void *user_data)
+{
+	struct dpp_frame_cmd *cmd = user_data;
+
+	l_queue_destroy(cmd->early_status, dpp_tx_status_free);
+	l_free(cmd);
+}
+
+static void dpp_send_frame_cb(struct l_genl_msg *msg, void *user_data);
 
 static void dpp_send_frame(struct dpp_sm *dpp,
 				struct iovec *iov, size_t iov_len,
 				uint32_t freq)
 {
+	struct dpp_frame_cmd *cmd;
 	struct l_genl_msg *msg;
 
 	/*
@@ -634,10 +647,19 @@ static void dpp_send_frame(struct dpp_sm *dpp,
 
 	l_debug("Sending frame on frequency %u", freq);
 
-	if (!l_genl_family_send(nl80211, msg, dpp_send_frame_cb, dpp, NULL)) {
+	cmd = l_new(struct dpp_frame_cmd, 1);
+	cmd->wdev_id = dpp->wdev_id;
+	cmd->id = l_genl_family_send(nl80211, msg, dpp_send_frame_cb, cmd,
+							dpp_frame_cmd_free);
+	if (!cmd->id) {
 		l_error("Could not send CMD_FRAME");
 		l_genl_msg_unref(msg);
+		l_free(cmd);
+		return;
 	}
+
+	dpp->frame_cmd = cmd;
+	dpp->have_frame_cookie = false;
 }
 
 static void dpp_frame_retry(struct dpp_sm *dpp)
@@ -1972,7 +1994,9 @@ static void dpp_roc_started(void *user_data)
 			dpp_send_commit_reveal_request(dpp);
 
 		break;
-	default:
+	case DPP_STATE_NOTHING:
+	case DPP_STATE_WAIT_CONFIRM_ACK:
+	case DPP_STATE_CONFIGURING:
 		break;
 	}
 }
@@ -2020,6 +2044,7 @@ static void dpp_offchannel_timeout(int error, void *user_data)
 		/* Protocol already terminated */
 		return;
 	case DPP_STATE_AUTHENTICATING:
+	case DPP_STATE_WAIT_CONFIRM_ACK:
 	case DPP_STATE_CONFIGURING:
 	case DPP_STATE_PKEX_COMMIT_REVEAL:
 		goto next_roc;
@@ -2310,6 +2335,19 @@ static void dpp_send_authenticate_confirm(struct dpp_sm *dpp)
 	dpp_send_frame(dpp, iov, 2, dpp->current_freq);
 }
 
+static void dpp_finish_channel_switch(struct dpp_sm *dpp)
+{
+	if (!dpp->channel_switch)
+		return;
+
+	if (dpp->offchannel_id) {
+		offchannel_cancel(dpp->wdev_id, dpp->offchannel_id);
+		dpp->offchannel_id = 0;
+	}
+
+	dpp->channel_switch = false;
+}
+
 static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 					const uint8_t *body, size_t body_len)
 {
@@ -2490,14 +2528,18 @@ static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 		return;
 	}
 
-	dpp->channel_switch = false;
+	/*
+	 * A valid response proves the peer received the request. Its TX
+	 * status may still be pending or we may have scheduled a retry.
+	 */
+	dpp_clear_pending_frame(dpp);
+	dpp_finish_channel_switch(dpp);
 	dpp->current_freq = dpp->new_freq;
 
-	dpp_send_authenticate_confirm(dpp);
-
 	if (dpp->role == DPP_CAPABILITY_ENROLLEE)
-		dpp_configuration_start(dpp, from);
+		dpp->state = DPP_STATE_WAIT_CONFIRM_ACK;
 
+	dpp_send_authenticate_confirm(dpp);
 }
 
 static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
@@ -2575,11 +2617,8 @@ static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
 		return;
 
 	/*
-	 * Requested the peer to move to another channel for the remainder of
-	 * the protocol. IWD's current logic prohibits a configurator from
-	 * running while not connected, so we can assume here that the new
-	 * frequency is the same of the connected BSS. Wait until an ACK is
-	 * received for the auth request then cancel the offchannel request.
+	 * The configurator asked the peer to move to the connected channel.
+	 * Stay offchannel until the request is ACKed or answered.
 	 */
 	if (dpp->current_freq != dpp->new_freq)
 		dpp->channel_switch = true;
@@ -3597,8 +3636,27 @@ static void dpp_mlme_notify(struct l_genl_msg *msg, void *user_data)
 			dpp->role == DPP_CAPABILITY_ENROLLEE))
 		return;
 
-	if (dpp->frame_cookie != cookie)
+	/*
+	 * TX status can precede the CMD_FRAME reply. Other senders can use
+	 * the same wdev, so wait for the cookie before acting on any status.
+	 */
+	if (dpp->frame_cmd) {
+		struct dpp_frame_cmd *cmd = dpp->frame_cmd;
+
+		if (!l_genl_family_request_sent(nl80211, cmd->id))
+			return;
+
+		if (!cmd->early_status)
+			cmd->early_status = l_queue_new();
+
+		l_queue_push_tail(cmd->early_status, l_genl_msg_ref(msg));
 		return;
+	}
+
+	if (!dpp->have_frame_cookie || dpp->frame_cookie != cookie)
+		return;
+
+	dpp->have_frame_cookie = false;
 
 	/*
 	 * Only want to handle the no-ACK case. Re-transmitting an ACKed
@@ -3607,19 +3665,12 @@ static void dpp_mlme_notify(struct l_genl_msg *msg, void *user_data)
 	if (!ack)
 		goto retransmit;
 
-	/*
-	 * Special handling for a channel transition when acting as a
-	 * configurator. The auth request was sent offchannel so we need to
-	 * wait for the ACK before going back to the connected channel.
-	 */
-	if (dpp->channel_switch) {
-		if (dpp->offchannel_id) {
-			offchannel_cancel(dpp->wdev_id, dpp->offchannel_id);
-			dpp->offchannel_id = 0;
-		}
-
-		dpp->channel_switch = false;
+	if (dpp->state == DPP_STATE_WAIT_CONFIRM_ACK) {
+		dpp_configuration_start(dpp, dpp->peer_addr);
+		return;
 	}
+
+	dpp_finish_channel_switch(dpp);
 
 	return;
 
@@ -3642,6 +3693,36 @@ retransmit:
 	dpp->frame_size = iov.iov_len;
 	dpp->retry_timeout = l_timeout_create(DPP_FRAME_RETRY_TIMEOUT,
 						dpp_frame_timeout, dpp, NULL);
+}
+
+static void dpp_send_frame_cb(struct l_genl_msg *msg, void *user_data)
+{
+	struct dpp_frame_cmd *cmd = user_data;
+	struct dpp_sm *dpp = l_queue_find(dpp_list, match_wdev, &cmd->wdev_id);
+	const struct l_queue_entry *e;
+	int err = l_genl_msg_get_error(msg);
+
+	/* The exchange may have ended or queued another frame by now. */
+	if (!dpp || dpp->frame_cmd != cmd)
+		return;
+
+	dpp->frame_cmd = NULL;
+
+	if (err < 0) {
+		l_error("Error sending frame (%d)", err);
+		return;
+	}
+
+	if (nl80211_parse_attrs(msg, NL80211_ATTR_COOKIE, &dpp->frame_cookie,
+				NL80211_ATTR_UNSPEC) < 0) {
+		l_error("Error parsing frame cookie");
+		return;
+	}
+
+	dpp->have_frame_cookie = true;
+
+	for (e = l_queue_get_entries(cmd->early_status); e; e = e->next)
+		dpp_mlme_notify(e->data, NULL);
 }
 
 static void dpp_start_enrollee(struct dpp_sm *dpp);
