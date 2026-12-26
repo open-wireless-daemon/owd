@@ -238,7 +238,9 @@ static void request_timeout(struct l_timeout *timeout, void *user_data)
 
 	agent_finalize_pending(agent, NULL);
 
-	agent_send_next_request(agent);
+	/* The callback may have queued and sent a new request already */
+	if (!agent->pending_id)
+		agent_send_next_request(agent);
 }
 
 static void agent_receive_reply(struct l_dbus_message *message,
