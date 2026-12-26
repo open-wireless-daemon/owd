@@ -2335,6 +2335,19 @@ static void dpp_send_authenticate_confirm(struct dpp_sm *dpp)
 	dpp_send_frame(dpp, iov, 2, dpp->current_freq);
 }
 
+static void dpp_finish_channel_switch(struct dpp_sm *dpp)
+{
+	if (!dpp->channel_switch)
+		return;
+
+	if (dpp->offchannel_id) {
+		offchannel_cancel(dpp->wdev_id, dpp->offchannel_id);
+		dpp->offchannel_id = 0;
+	}
+
+	dpp->channel_switch = false;
+}
+
 static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 					const uint8_t *body, size_t body_len)
 {
@@ -2515,17 +2528,16 @@ static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 		return;
 	}
 
-	dpp->channel_switch = false;
+	/*
+	 * A valid response proves the peer received the request. Its TX
+	 * status may still be pending or we may have scheduled a retry.
+	 */
+	dpp_clear_pending_frame(dpp);
+	dpp_finish_channel_switch(dpp);
 	dpp->current_freq = dpp->new_freq;
 
-	/*
-	 * Retire the Authentication Request even if the Confirm must wait
-	 * for ROC. Only the Confirm's ACK should start configuration.
-	 */
-	if (dpp->role == DPP_CAPABILITY_ENROLLEE) {
-		dpp_clear_pending_frame(dpp);
+	if (dpp->role == DPP_CAPABILITY_ENROLLEE)
 		dpp->state = DPP_STATE_WAIT_CONFIRM_ACK;
-	}
 
 	dpp_send_authenticate_confirm(dpp);
 }
@@ -2605,11 +2617,8 @@ static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
 		return;
 
 	/*
-	 * Requested the peer to move to another channel for the remainder of
-	 * the protocol. IWD's current logic prohibits a configurator from
-	 * running while not connected, so we can assume here that the new
-	 * frequency is the same of the connected BSS. Wait until an ACK is
-	 * received for the auth request then cancel the offchannel request.
+	 * The configurator asked the peer to move to the connected channel.
+	 * Stay offchannel until the request is ACKed or answered.
 	 */
 	if (dpp->current_freq != dpp->new_freq)
 		dpp->channel_switch = true;
@@ -3661,19 +3670,7 @@ static void dpp_mlme_notify(struct l_genl_msg *msg, void *user_data)
 		return;
 	}
 
-	/*
-	 * Special handling for a channel transition when acting as a
-	 * configurator. The auth request was sent offchannel so we need to
-	 * wait for the ACK before going back to the connected channel.
-	 */
-	if (dpp->channel_switch) {
-		if (dpp->offchannel_id) {
-			offchannel_cancel(dpp->wdev_id, dpp->offchannel_id);
-			dpp->offchannel_id = 0;
-		}
-
-		dpp->channel_switch = false;
-	}
+	dpp_finish_channel_switch(dpp);
 
 	return;
 
