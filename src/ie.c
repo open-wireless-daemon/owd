@@ -2701,6 +2701,9 @@ int ie_parse_oci(const void *data, size_t len, const uint8_t **oci)
  *  - B2 is only set if B1 is set
  *  - B3 is only set if B2 is set (and in turn, B1 is set)
  *  - The IE length supports B2 and B3 MCS sets
+ *
+ * The data starts after the extension ID, so it holds 6 bytes of MAC
+ * capabilities, 11 bytes of PHY capabilities and 4 bytes for each MCS set.
  */
 bool ie_validate_he_capabilities(const void *data, size_t len)
 {
@@ -2711,7 +2714,7 @@ bool ie_validate_he_capabilities(const void *data, size_t len)
 	bool width_160;
 	bool width_80p80;
 
-	if (len < 22)
+	if (len < 21)
 		return false;
 
 	width_set = bit_field((ptr + 6)[0], 1, 7);
@@ -2729,14 +2732,14 @@ bool ie_validate_he_capabilities(const void *data, size_t len)
 	width_160 = test_bit(&width_set, 2);
 
 	/* Ensure B1 is set, not B0, and the length includes this MCS table */
-	if (width_160 && (!width_40_80 || freq_2_4 || len < 26))
+	if (width_160 && (!width_40_80 || freq_2_4 || len < 25))
 		return false;
 
 	/* B3 indicates support for 80+80Mhz MCS table */
 	width_80p80 = test_bit(&width_set, 3);
 
 	/* Ensure B2 is set, not B0, and the length includes this MCS table */
-	if (width_80p80 && (!width_160 || freq_2_4 || len < 30))
+	if (width_80p80 && (!width_160 || freq_2_4 || len < 29))
 		return false;
 
 	return true;
