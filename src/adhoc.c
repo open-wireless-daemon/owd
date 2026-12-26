@@ -145,6 +145,9 @@ static void adhoc_reset(struct adhoc_state *adhoc)
 	l_queue_destroy(adhoc->sta_states, adhoc_sta_free);
 	adhoc->sta_states = NULL;
 
+	/* adhoc_sta_free reads this, so only clear it once they are gone */
+	adhoc->open = false;
+
 	adhoc->join_event = false;
 	if (adhoc->started) {
 		adhoc->started = false;
