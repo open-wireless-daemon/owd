@@ -3084,11 +3084,20 @@ static int station_roam_scan_known_freqs(struct station *station)
 {
 	const struct network_info *info = network_get_info(
 						station->connected_network);
-	struct scan_freq_set *freqs = network_info_get_roam_frequencies(info,
-					station->connected_bss->frequency,
-					STATION_RECENT_FREQS_LIMIT);
+	struct scan_freq_set *freqs;
 	int r = -ENODATA;
 
+	/*
+	 * A newly connected network becomes known only once the watch on
+	 * the storage directory reports its profile. This never happens
+	 * if the profile could not be written.
+	 */
+	if (!info)
+		return r;
+
+	freqs = network_info_get_roam_frequencies(info,
+					station->connected_bss->frequency,
+					STATION_RECENT_FREQS_LIMIT);
 	if (!freqs)
 		return r;
 
@@ -3110,7 +3119,7 @@ static void station_neighbor_report_cb(struct netdev *netdev, int err,
 	struct scan_freq_set *freq_set;
 	int r;
 
-	if (err == -ENODEV)
+	if (err == -ENODEV || err == -ENOTCONN)
 		return;
 
 	l_debug("ifindex: %u, error: %d(%s)",
@@ -3121,7 +3130,7 @@ static void station_neighbor_report_cb(struct netdev *netdev, int err,
 	 * Check if we're still attempting to roam -- if dbus Disconnect
 	 * had been called in the meantime we just abort the attempt.
 	 */
-	if (!station->preparing_roam || err == -ENODEV)
+	if (!station->preparing_roam)
 		return;
 
 	if (!reports || err) {
@@ -3189,6 +3198,10 @@ static bool station_cannot_roam(struct station *station)
 	const struct l_settings *config = iwd_get_config();
 	bool disabled;
 
+	if (!L_IN_SET(station->state, STATION_STATE_CONNECTED,
+						STATION_STATE_NETCONFIG))
+		return true;
+
 	/*
 	 * Disable roaming with hardware that can roam automatically. Note this
 	 * is now required for recent kernels which have CQM event support on
@@ -3209,10 +3222,7 @@ static bool station_cannot_roam(struct station *station)
 								&disabled))
 		disabled = false;
 
-	return disabled || station->preparing_roam ||
-				station->state == STATION_STATE_ROAMING ||
-				station->state == STATION_STATE_FT_ROAMING ||
-				station->ft_work.id;
+	return disabled || station->preparing_roam || station->ft_work.id;
 }
 
 static void station_roam_trigger_cb(struct l_timeout *timeout, void *user_data)
