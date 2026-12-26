@@ -1,0 +1,7 @@
+[General]
+Channel=6
+
+[Security]
+Passphrase=Password2
+GroupCipher=CCMP-128
+PairwiseCiphers=CCMP-128
