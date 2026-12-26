@@ -241,8 +241,21 @@ class Process(subprocess.Popen):
 
 		self.write_fds.append(f)
 
+	def _check_running(self, target):
+		# A process that has exited will never provide the target, so
+		# report that now rather than waiting for the timeout.
+		code = self.poll()
+		if code is None:
+			return
+
+		name = self.args[4 if self.namespace else 0]
+		reason = 'signal %d' % -code if code < 0 else 'status %d' % code
+		raise RuntimeError("%s exited (%s) before providing %s" %
+						(name, reason, target))
+
 	def wait_for_socket(self, socket, wait):
 		def _wait(socket):
+			self._check_running(socket)
 			if not os.path.exists(socket):
 				sleep(0.1)
 				return False
@@ -253,6 +266,7 @@ class Process(subprocess.Popen):
 
 	def wait_for_service(self, ns, service, wait):
 		def _wait(ns, service):
+			self._check_running(service)
 			if not ns._bus.name_has_owner(service):
 				sleep(0.1)
 				return False
