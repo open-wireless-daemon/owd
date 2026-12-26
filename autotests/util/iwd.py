@@ -260,6 +260,11 @@ class AdHocDevice(IWDDBusAbstract):
     def connected_peers(self):
         return self._properties['ConnectedPeers']
 
+    def stop(self):
+        self._iface.Stop(reply_handler=self._success,
+                            error_handler=self._failure)
+        self._wait_for_async_op()
+
 class StationDebug(IWDDBusAbstract):
     '''
         Class represents net.connman.iwd.StationDebug
