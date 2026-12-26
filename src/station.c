@@ -1942,6 +1942,7 @@ static void station_roam_state_clear(struct station *station)
 	station->roam_trigger_timeout = NULL;
 	station->preparing_roam = false;
 	station->roam_scan_full = false;
+	station->ap_directed_roaming = false;
 	station->signal_low = false;
 	station->netconfig_after_roam = false;
 	station->last_roam_scan = 0;
@@ -1957,10 +1958,11 @@ static void station_roam_state_clear(struct station *station)
 
 	l_queue_clear(station->roam_bss_list, l_free);
 
-	ft_clear_authentications(netdev_get_ifindex(station->netdev));
-
+	/* Cancel reassociation before releasing the work blocking it. */
 	if (station->ft_work.id)
 		wiphy_radio_work_done(station->wiphy, station->ft_work.id);
+
+	ft_clear_authentications(station->netdev);
 }
 
 static void station_reset_connection_state(struct station *station)
@@ -2324,6 +2326,7 @@ static void station_netconfig_event_handler(enum netconfig_event event,
 		station_debug_event(station, "netconfig-failed");
 
 		netconfig_reset(station->netconfig);
+		station_roam_state_clear(station);
 
 		if (station->state == STATION_STATE_NETCONFIG)
 			network_connect_failed(station->connected_network,
@@ -3084,11 +3087,20 @@ static int station_roam_scan_known_freqs(struct station *station)
 {
 	const struct network_info *info = network_get_info(
 						station->connected_network);
-	struct scan_freq_set *freqs = network_info_get_roam_frequencies(info,
-					station->connected_bss->frequency,
-					STATION_RECENT_FREQS_LIMIT);
+	struct scan_freq_set *freqs;
 	int r = -ENODATA;
 
+	/*
+	 * A newly connected network becomes known only once the watch on
+	 * the storage directory reports its profile. This never happens
+	 * if the profile could not be written.
+	 */
+	if (!info)
+		return r;
+
+	freqs = network_info_get_roam_frequencies(info,
+					station->connected_bss->frequency,
+					STATION_RECENT_FREQS_LIMIT);
 	if (!freqs)
 		return r;
 
@@ -3110,7 +3122,7 @@ static void station_neighbor_report_cb(struct netdev *netdev, int err,
 	struct scan_freq_set *freq_set;
 	int r;
 
-	if (err == -ENODEV)
+	if (err == -ENODEV || err == -ENOTCONN)
 		return;
 
 	l_debug("ifindex: %u, error: %d(%s)",
@@ -3121,7 +3133,7 @@ static void station_neighbor_report_cb(struct netdev *netdev, int err,
 	 * Check if we're still attempting to roam -- if dbus Disconnect
 	 * had been called in the meantime we just abort the attempt.
 	 */
-	if (!station->preparing_roam || err == -ENODEV)
+	if (!station->preparing_roam)
 		return;
 
 	if (!reports || err) {
@@ -3189,6 +3201,14 @@ static bool station_cannot_roam(struct station *station)
 	const struct l_settings *config = iwd_get_config();
 	bool disabled;
 
+	if (!L_IN_SET(station->state, STATION_STATE_CONNECTED,
+						STATION_STATE_NETCONFIG))
+		return true;
+
+	/* A BSS retry keeps the station state across a new handshake. */
+	if (!netdev_get_is_operational(station->netdev))
+		return true;
+
 	/*
 	 * Disable roaming with hardware that can roam automatically. Note this
 	 * is now required for recent kernels which have CQM event support on
@@ -3209,10 +3229,7 @@ static bool station_cannot_roam(struct station *station)
 								&disabled))
 		disabled = false;
 
-	return disabled || station->preparing_roam ||
-				station->state == STATION_STATE_ROAMING ||
-				station->state == STATION_STATE_FT_ROAMING ||
-				station->ft_work.id;
+	return disabled || station->preparing_roam || station->ft_work.id;
 }
 
 static void station_roam_trigger_cb(struct l_timeout *timeout, void *user_data)
@@ -3679,6 +3696,10 @@ static void station_connect_ok(struct station *station)
 		station_enter_state(station, STATION_STATE_NETCONFIG);
 	} else
 		station_enter_state(station, STATION_STATE_CONNECTED);
+
+	/* A low signal notification can precede completion of the handshake. */
+	if (station->signal_low && !station_cannot_roam(station))
+		station_roam_timeout_rearm(station, 5);
 }
 
 static void station_connect_cb(struct netdev *netdev, enum netdev_result result,
@@ -3966,6 +3987,7 @@ int __station_connect_network(struct station *station, struct network *network,
 
 	station->connected_bss = bss;
 	station->connected_network = network;
+	station->signal_low = false;
 	station->hs = handshake_state_ref(hs);
 
 	if (station->state != state)
