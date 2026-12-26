@@ -98,6 +98,7 @@ static bool kdf(uint8_t *key, size_t key_len, const char *label,
 	size_t len = 0;
 
 	while (len < olen) {
+		ssize_t dlen = minsize(olen - len, 32);
 		int iov_pos = 0;
 
 		hmac = l_checksum_new_hmac(L_CHECKSUM_SHA256, key, key_len);
@@ -118,15 +119,15 @@ static bool kdf(uint8_t *key, size_t key_len, const char *label,
 		iov[iov_pos].iov_base = &L;
 		iov[iov_pos++].iov_len = 2;
 
-		if (!l_checksum_updatev(hmac, iov, iov_pos)) {
+		if (!l_checksum_updatev(hmac, iov, iov_pos) ||
+			l_checksum_get_digest(hmac, out + len, dlen) != dlen) {
 			l_checksum_free(hmac);
 			return false;
 		}
 
-		l_checksum_get_digest(hmac, out + len, minsize(olen - len, 32));
 		l_checksum_free(hmac);
 
-		len += 32;
+		len += dlen;
 		i++;
 	}
 
@@ -246,7 +247,7 @@ static void eap_pwd_handle_id(struct eap_state *eap,
 	uint8_t pwd_seed[32];
 	uint8_t pwd_value[L_ECC_SCALAR_MAX_BYTES];	/* used as X value */
 	size_t nbytes;
-	bool found = false;
+	struct l_ecc_point *first = NULL;
 
 	/*
 	 * Group desc (2) + Random func (1) + prf (1) + token (4) + prep (1) +
@@ -261,8 +262,6 @@ static void eap_pwd_handle_id(struct eap_state *eap,
 		l_error("received ID request in invalid state");
 		goto error;
 	}
-
-	pwd->state = EAP_PWD_STATE_ID;
 
 	group = l_get_be16(pkt);
 
@@ -309,18 +308,22 @@ static void eap_pwd_handle_id(struct eap_state *eap,
 		counter++;
 
 		/* pwd-seed = H(token|peer-ID|server-ID|password|counter) */
-		hkdf_extract(L_CHECKSUM_SHA256, NULL, 0, 5, pwd_seed, &token, 4,
-				pwd->identity, strlen(pwd->identity), pkt + 9,
-				len - 9, pwd->password, strlen(pwd->password),
-				&counter, (size_t) 1);
+		if (!hkdf_extract(L_CHECKSUM_SHA256, NULL, 0, 5, pwd_seed,
+				&token, sizeof(token),
+				pwd->identity, strlen(pwd->identity),
+				pkt + 9, len - 9,
+				pwd->password, strlen(pwd->password),
+				&counter, sizeof(counter)))
+			goto done;
 
 		/*
 		 * pwd-value = KDF(pwd-seed, "EAP-pwd Hunting And Pecking",
 		 *                 len(p))
 		 */
-		kdf(pwd_seed, 32, "EAP-pwd Hunting And Pecking",
+		if (!kdf(pwd_seed, 32, "EAP-pwd Hunting And Pecking",
 				strlen("EAP-pwd Hunting And Pecking"),
-				pwd_value, nbytes);
+				pwd_value, nbytes))
+			goto done;
 
 		/*
 		 * The RFC requires the point be solved unambiguously (since
@@ -354,15 +357,25 @@ static void eap_pwd_handle_id(struct eap_state *eap,
 		if (!pwe)
 			continue;
 
-		if (!found) {
-			found = true;
-			pwd->pwe = pwe;
-		} else
+		if (!first)
+			first = pwe;
+		else
 			l_ecc_point_free(pwe);
 	}
 
+	pwd->pwe = l_steal_ptr(first);
+
+done:
+	l_ecc_point_free(first);
 	explicit_bzero(pwd_seed, sizeof(pwd_seed));
 	explicit_bzero(pwd_value, sizeof(pwd_value));
+
+	if (!pwd->pwe) {
+		l_error("Failed to derive password element");
+		goto error;
+	}
+
+	pwd->state = EAP_PWD_STATE_ID;
 
 	pos = resp + 5; /* header */
 	*pos++ = EAP_PWD_EXCH_ID;
