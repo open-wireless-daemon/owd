@@ -2620,16 +2620,6 @@ static void parse_request_ies(struct netdev *netdev, const uint8_t *ies,
 static void netdev_driver_connected(struct netdev *netdev)
 {
 	netdev->connected = true;
-
-	/*
-	 * We register the eapol state machine here, in case the PAE
-	 * socket receives EAPoL packets before the nl80211 socket
-	 * receives the connected event.  The logical sequence of
-	 * events can be reversed (e.g. connect_event, then PAE data)
-	 * due to scheduling
-	 */
-	if (netdev->sm)
-		eapol_register(netdev->sm);
 }
 
 static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
@@ -3752,6 +3742,15 @@ static int netdev_begin_connection(struct netdev *netdev)
 			goto failed;
 
 		netdev->connect_cmd = NULL;
+
+		/*
+		 * Register the eapol state machine as soon as CMD_CONNECT is
+		 * queued.  The first EAPoL frame can be received before
+		 * both the CMD_CONNECT ack and the Connect event and has to
+		 * be kept until eapol_start() is called.
+		 */
+		if (netdev->sm)
+			eapol_register(netdev->sm);
 	}
 
 	/*
