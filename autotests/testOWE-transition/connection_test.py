@@ -92,9 +92,46 @@ class Test(unittest.TestCase):
 
         self.validate(self.wd, self.hapd_owe, autoconnect=True)
 
-    # Open BSS has invalid BSSID in OWE transition element
-    # Expected connection to Open BSS
-    def test_owe_transition_invalid_open_bssid(self):
+    def show_owe(self):
+        # Include the OWE BSS in the initial scan results.
+        self.hapd_owe.set_value('ignore_broadcast_ssid', '0')
+        self.hapd_owe.reload()
+
+    def test_owe_transition_visible(self):
+        self.show_owe()
+        self.hapd_owe2.disable()
+        self.hapd_open2.disable()
+
+        self.validate(self.wd, self.hapd_owe)
+
+    def test_owe_transition_visible_cleanup(self):
+        self.show_owe()
+        self.hapd_owe2.disable()
+        self.hapd_open2.disable()
+
+        device = self.wd.list_devices(1)[0]
+        device.autoconnect = False
+        network = device.get_ordered_network('transition', full_scan=True)
+        paths = network.network_object.extended_service_set
+        bssid = self.hapd_owe.bssid.replace(':', '')
+        owe_path = next(path for path in paths if path.endswith(bssid))
+
+        manager = self.wd._object_manager
+        self.assertIn(owe_path, manager.GetManagedObjects())
+        removed = []
+        match = manager.connect_to_signal('InterfacesRemoved',
+                            lambda path, interfaces: removed.append(path))
+        self.addCleanup(match.remove)
+
+        self.hapd_owe.set_value('vendor_elements', 'dd17506f9a1c02000000f0000c7472616e736974696f6e2d32')
+        self.hapd_owe.reload()
+
+        network = device.get_ordered_network('transition', full_scan=True)
+        self.assertNotIn(owe_path, network.network_object.extended_service_set)
+        self.wd.wait_for_object_condition(removed, "'%s' in obj" % owe_path, max_wait=5)
+        self.assertNotIn(owe_path, manager.GetManagedObjects())
+
+    def check_invalid_open_bssid(self):
         self.hapd_open.set_value('vendor_elements', 'dd15506f9a1c02000000ff000a6f77652d68696464656e')
         self.hapd_open.reload()
 
@@ -103,9 +140,14 @@ class Test(unittest.TestCase):
 
         self.validate(self.wd, self.hapd_open)
 
-    # OWE BSS has invalid BSSID in OWE transition element
-    # Expected connection to Open BSS
-    def test_owe_transition_invalid_owe_bssid(self):
+    def test_owe_transition_invalid_open_bssid(self):
+        self.check_invalid_open_bssid()
+
+    def test_owe_transition_visible_invalid_open_bssid(self):
+        self.show_owe()
+        self.check_invalid_open_bssid()
+
+    def check_invalid_owe_bssid(self):
         self.hapd_owe.set_value('vendor_elements', 'dd15506f9a1c02000000ff000a7472616e736974696f6e')
         self.hapd_owe.reload()
 
@@ -113,6 +155,13 @@ class Test(unittest.TestCase):
         self.hapd_open2.disable()
 
         self.validate(self.wd, self.hapd_open)
+
+    def test_owe_transition_invalid_owe_bssid(self):
+        self.check_invalid_owe_bssid()
+
+    def test_owe_transition_visible_invalid_owe_bssid(self):
+        self.show_owe()
+        self.check_invalid_owe_bssid()
 
     # No OWE hidden network exists
     # Expected connection to Open BSS
