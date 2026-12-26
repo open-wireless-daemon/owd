@@ -3,7 +3,7 @@
 import unittest
 import os
 
-from iwd import IWD
+from iwd import IWD, IWD_STORAGE_DIR
 from config import ctx
 from validation import validate, client_connect
 
@@ -46,24 +46,30 @@ class Test(unittest.TestCase):
 
     def test_valid_ciphers(self):
         ciphers = ['TKIP', 'CCMP-128', 'GCMP-128', 'CCMP-256', 'GCMP-256']
+        ap_dir = os.path.join(IWD_STORAGE_DIR, 'ap')
 
         for group in ciphers:
             for pairwise in ciphers:
-                IWD.copy_to_ap('TestAP2.ap')
-                os.system('echo "PairwiseCiphers=%s" >> /tmp/iwd/ap/TestAP2.ap' % pairwise)
-                os.system('echo "GroupCipher=%s" >> /tmp/iwd/ap/TestAP2.ap' % group)
+                # A new beacon can refresh a cached probe response from
+                # the previous iteration if the SSID and BSSID match.
+                ssid = 'TestAP2-%s-%s' % (pairwise, group)
+                profile = ssid + '.ap'
+                IWD.copy_to_storage('TestAP2.ap', ap_dir, name=profile)
+                with open(os.path.join(ap_dir, profile), 'a') as f:
+                    f.write('PairwiseCiphers=%s\n' % pairwise)
+                    f.write('GroupCipher=%s\n' % group)
 
                 wd = IWD(True)
 
                 dev1, dev2 = wd.list_devices(2)
 
-                dev1.start_ap('TestAP2')
+                dev1.start_ap(ssid)
 
                 self.assertTrue(dev1.group_cipher == group)
                 self.assertIn(pairwise, dev1.pairwise_ciphers)
 
                 try:
-                    validate(wd, dev2, dev1, 'TestAP2', 'Password2', ip_checks=False)
+                    validate(wd, dev2, dev1, ssid, 'Password2', ip_checks=False)
                 except:
                     raise Exception("Failed with pairwise=%s group=%s" % (pairwise, group))
                 finally:
