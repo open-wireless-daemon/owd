@@ -3645,12 +3645,17 @@ struct rtnl_data {
 	int ref;
 };
 
-static int netdev_begin_connection(struct netdev *netdev)
+static bool netdev_uses_authenticate(const struct netdev *netdev)
 {
-	struct netdev_handshake_state *nhs =
+	const struct netdev_handshake_state *nhs =
 		l_container_of(netdev->handshake,
 				struct netdev_handshake_state, super);
 
+	return netdev->ap && nhs->type == CONNECTION_TYPE_SOFTMAC;
+}
+
+static int netdev_begin_connection(struct netdev *netdev)
+{
 	if (netdev->connect_cmd) {
 		netdev->connect_cmd_id = l_genl_family_send(nl80211,
 						netdev->connect_cmd,
@@ -3670,7 +3675,7 @@ static int netdev_begin_connection(struct netdev *netdev)
 	 */
 	handshake_state_set_supplicant_address(netdev->handshake, netdev->addr);
 
-	if (netdev->ap && nhs->type == CONNECTION_TYPE_SOFTMAC) {
+	if (netdev_uses_authenticate(netdev)) {
 		if (!auth_proto_start(netdev->ap))
 			goto failed;
 
@@ -4352,7 +4357,8 @@ int netdev_disconnect(struct netdev *netdev,
 							netdev->work.id))
 			send_disconnect = false;
 
-		if (netdev->handshake && !netdev->associated) {
+		if (netdev->handshake && !netdev->associated &&
+			(netdev->in_ft || netdev_uses_authenticate(netdev))) {
 			memcpy(aa, netdev->handshake->aa, 6);
 			deauth = true;
 		}
