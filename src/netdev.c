@@ -5331,6 +5331,7 @@ static bool netdev_get_fw_scan_cb(int err, struct l_queue *bss_list,
 {
 	struct netdev *netdev = user_data;
 	struct scan_bss *bss = NULL;
+	const uint8_t *ap_ie;
 
 	/*
 	 * If we happened to be disconnected prior to  GET_SCAN coming back
@@ -5365,10 +5366,33 @@ static bool netdev_get_fw_scan_cb(int err, struct l_queue *bss_list,
 		return false;
 	}
 
-	handshake_state_set_authenticator_ie(netdev->handshake, bss->rsne);
+	/*
+	 * Use the IE of the kind that was negotiated, this is the one the
+	 * AP will repeat in message 3 of the 4-Way handshake.
+	 */
+	if (netdev->handshake->wpa_ie)
+		ap_ie = bss->wpa;
+	else if (netdev->handshake->osen_ie)
+		ap_ie = bss->osen;
+	else
+		ap_ie = bss->rsne;
+
+	if (ap_ie)
+		handshake_state_set_authenticator_ie(netdev->handshake, ap_ie);
 
 	if (is_offload(netdev->handshake)) {
 		netdev_connect_ok(netdev);
+		return false;
+	}
+
+	/* Without that IE the 4-Way handshake cannot be verified */
+	if (!ap_ie && netdev->handshake->supplicant_ie) {
+		l_error("Roam target BSS has no matching security IE");
+		netdev->fw_roam_bss = NULL;
+		scan_bss_free(bss);
+		netdev_disconnect_by_sme(netdev,
+					NETDEV_RESULT_HANDSHAKE_FAILED,
+					MMPDU_REASON_CODE_INVALID_IE);
 		return false;
 	}
 
