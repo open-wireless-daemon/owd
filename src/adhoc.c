@@ -567,8 +567,12 @@ static struct l_dbus_message *adhoc_dbus_start(struct l_dbus *dbus,
 	if (!l_dbus_message_get_arguments(message, "ss", &ssid, &wpa2_psk))
 		return dbus_error_invalid_args(message);
 
+	/* Nothing needs to be undone if the passphrase is rejected here */
+	if (crypto_psk_from_passphrase(wpa2_psk, (uint8_t *) ssid,
+			strlen(ssid), adhoc->pmk))
+		return dbus_error_invalid_args(message);
+
 	adhoc->ssid = l_strdup(ssid);
-	adhoc->pending = l_dbus_message_ref(message);
 	adhoc->sta_states = l_queue_new();
 	adhoc->ciphers = wiphy_select_cipher(wiphy, 0xffff);
 	adhoc->group_cipher = wiphy_select_cipher(wiphy, 0xffff);
@@ -579,18 +583,21 @@ static struct l_dbus_message *adhoc_dbus_start(struct l_dbus *dbus,
 	rsn_ie.iov_base = ie_elems;
 	rsn_ie.iov_len = ie_elems[1] + 2;
 
-	if (crypto_psk_from_passphrase(wpa2_psk, (uint8_t *) ssid,
-			strlen(ssid), adhoc->pmk))
-		return dbus_error_invalid_args(message);
-
-	if (netdev_join_adhoc(netdev, ssid, &rsn_ie, 1, true, adhoc_join_cb,
-			adhoc))
-		return dbus_error_invalid_args(message);
-
+	/* Register before joining so a failure leaves no join to undo */
 	adhoc->mlme_watch = l_genl_family_register(adhoc->nl80211, "mlme",
 						adhoc_mlme_notify, adhoc, NULL);
-	if (!adhoc->mlme_watch)
+	if (!adhoc->mlme_watch) {
+		adhoc_reset(adhoc);
 		return dbus_error_failed(message);
+	}
+
+	if (netdev_join_adhoc(netdev, ssid, &rsn_ie, 1, true, adhoc_join_cb,
+			adhoc)) {
+		adhoc_reset(adhoc);
+		return dbus_error_invalid_args(message);
+	}
+
+	adhoc->pending = l_dbus_message_ref(message);
 
 	return NULL;
 }
@@ -614,7 +621,6 @@ static struct l_dbus_message *adhoc_dbus_start_open(struct l_dbus *dbus,
 		return dbus_error_invalid_args(message);
 
 	adhoc->ssid = l_strdup(ssid);
-	adhoc->pending = l_dbus_message_ref(message);
 	adhoc->sta_states = l_queue_new();
 	adhoc->open = true;
 
@@ -626,14 +632,21 @@ static struct l_dbus_message *adhoc_dbus_start_open(struct l_dbus *dbus,
 	rsn_ie.iov_base = ie_elems;
 	rsn_ie.iov_len = ie_elems[1] + 2;
 
-	if (netdev_join_adhoc(netdev, ssid, &rsn_ie, 1, false, adhoc_join_cb,
-			adhoc))
-		return dbus_error_invalid_args(message);
-
+	/* Register before joining so a failure leaves no join to undo */
 	adhoc->mlme_watch = l_genl_family_register(adhoc->nl80211, "mlme",
 						adhoc_mlme_notify, adhoc, NULL);
-	if (!adhoc->mlme_watch)
+	if (!adhoc->mlme_watch) {
+		adhoc_reset(adhoc);
 		return dbus_error_failed(message);
+	}
+
+	if (netdev_join_adhoc(netdev, ssid, &rsn_ie, 1, false, adhoc_join_cb,
+			adhoc)) {
+		adhoc_reset(adhoc);
+		return dbus_error_invalid_args(message);
+	}
+
+	adhoc->pending = l_dbus_message_ref(message);
 
 	return NULL;
 }
