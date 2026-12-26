@@ -205,7 +205,9 @@ class Wpas:
         ctrl_count = ctrl_count + 1
         remote_path = self.socket_path + '/' + ifname
 
-        self.wpa_supplicant.wait_for_socket(remote_path, 2)
+        # The socket appears once wpa_supplicant has set up the interface.
+        # Allow as long as for hostapd's control sockets.
+        self.wpa_supplicant.wait_for_socket(remote_path, 30)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         sock.bind(local_path)
         self.cleanup_paths.append(local_path)
