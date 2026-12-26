@@ -1,6 +1,7 @@
 [General]
 RoamThreshold=-72
 CriticalRoamThreshold=-72
+RoamRetryInterval=5
 
 [Blacklist]
 InitialAccessPointBusyTimeout=20
