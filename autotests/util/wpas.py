@@ -42,6 +42,7 @@ class Wpas:
         if Process.is_verbose('wpa_supplicant-dbg'):
             cmd += ['-d']
 
+        self._remove_stale_socket(self.socket_path + '/' + ifname)
         self.wpa_supplicant = ctx.start_service(cmd, cleanup=self._cleanup_sockets)
         self.io_watch = GLib.io_add_watch(self._get_socket(), GLib.IO_IN, self._handle_data_in)
 
@@ -60,6 +61,19 @@ class Wpas:
         self.wpa_supplicant = None
         self.cleanup_paths = []
         self._start_wpas(*args, **kwargs)
+
+    def _remove_stale_socket(self, path):
+        # A wpa_supplicant killed during startup leaves its socket behind.
+        # The path would then exist before the new instance has replaced it.
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            sock.connect(path)
+        except ConnectionRefusedError:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        finally:
+            sock.close()
 
     def _get_config(self):
         f = open(self.config_path)
