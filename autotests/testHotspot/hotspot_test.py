@@ -66,6 +66,12 @@ class Test(unittest.TestCase):
 
         self.validate_connection(self.wd, hapd, dgaf_disable=True)
 
+    def tearDown(self):
+        # IWD sends requests to the oldest agent, so one left behind by
+        # a failed connection would answer for the next test
+        for agent in self.wd.psk_agents.copy():
+            self.wd.unregister_psk_agent(agent)
+
     @classmethod
     def setUpClass(cls):
         IWD.copy_to_hotspot('example.conf')
