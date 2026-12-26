@@ -1159,7 +1159,7 @@ int ft_handshake_setup(uint32_t ifindex, const uint8_t *target)
 		ret = -EINVAL;
 
 	/* After this no previous auths will be valid */
-	ft_clear_authentications(ifindex);
+	ft_clear_authentications(netdev);
 
 	return ret;
 }
@@ -1167,23 +1167,24 @@ int ft_handshake_setup(uint32_t ifindex, const uint8_t *target)
 static bool remove_ifindex(void *data, void *user_data)
 {
 	struct ft_info *info = data;
-	uint32_t ifindex = L_PTR_TO_UINT(user_data);
+	struct netdev *netdev = user_data;
 
-	if (info->ifindex != ifindex)
+	if (info->ifindex != netdev_get_ifindex(netdev))
 		return false;
 
 	if (info->offchannel_id)
-		offchannel_cancel(netdev_get_wdev_id(netdev_find(ifindex)),
+		offchannel_cancel(netdev_get_wdev_id(netdev),
 					info->offchannel_id);
+	else if (info->work.id)
+		wiphy_radio_work_done(netdev_get_wiphy(netdev), info->work.id);
 
 	ft_info_destroy(info);
 	return true;
 }
 
-void ft_clear_authentications(uint32_t ifindex)
+void ft_clear_authentications(struct netdev *netdev)
 {
-	l_queue_foreach_remove(info_list, remove_ifindex,
-				L_UINT_TO_PTR(ifindex));
+	l_queue_foreach_remove(info_list, remove_ifindex, netdev);
 }
 
 static int ft_init(void)

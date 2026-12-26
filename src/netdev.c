@@ -442,6 +442,11 @@ bool netdev_get_is_up(struct netdev *netdev)
 	return powered;
 }
 
+bool netdev_get_is_operational(struct netdev *netdev)
+{
+	return netdev->operational;
+}
+
 struct handshake_state *netdev_get_handshake(struct netdev *netdev)
 {
 	return netdev->handshake;
