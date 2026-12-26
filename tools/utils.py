@@ -427,9 +427,21 @@ class Namespace:
 			f.write('<listen>%s</listen>\n' % self.dbus_address)
 			f.write('</busconfig>\n')
 
-		args = ['dbus-daemon', '--config-file=%s' % cfg]
+		# The socket exists after bind(), but dbus-daemon only prints
+		# its address after listen().
+		def ready(proc):
+			if proc.hup:
+				raise RuntimeError("dbus-daemon exited early")
+
+			return any(line.startswith(self.dbus_address)
+					for line in proc.out.splitlines())
+
+		args = ['dbus-daemon', '--print-address',
+						'--config-file=%s' % cfg]
 		self.dbus_process = self.start_service(args)
-		self.dbus_process.wait_for_socket(path, 5)
+		timeout = TimeoutError("Timed out waiting for %s" % path)
+		self.non_block_wait(ready, 5, self.dbus_process,
+							exception=timeout)
 
 		self._bus = dbus.bus.BusConnection(address_or_type=self.dbus_address)
 
