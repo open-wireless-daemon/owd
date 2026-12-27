@@ -303,6 +303,9 @@ class StationDebug(IWDDBusAbstract):
         frequencies = dbus.Array([dbus.UInt16(f) for f in frequencies])
         self._iface.Scan(frequencies)
 
+    def get_networks(self):
+        return self._iface.GetNetworks()
+
     def _poll_event(self, event):
         for idx, e in enumerate(self._events):
             if event == e[0]:
@@ -691,6 +694,24 @@ class Device(IWDDBusAbstract):
 
         self._wait_for_async_op()
 
+    def _scan_and_wait(self, full_scan = False):
+        condition = 'not obj.scanning'
+        IWD._wait_for_object_condition(self, condition)
+
+        try:
+            # Do a full scan if instructed or if hostapd isn't being used
+            if full_scan or not ctx.hostapd:
+                self.scan()
+            else:
+                self.debug_scan(ctx.get_frequencies())
+        except InProgressEx:
+            pass
+
+        condition = 'obj.scanning'
+        IWD._wait_for_object_condition(self, condition)
+        condition = 'not obj.scanning'
+        IWD._wait_for_object_condition(self, condition)
+
     def get_ordered_networks(self, scan_if_needed = True, full_scan = False, list = []):
         '''Return the list of networks found in the most recent
            scan, sorted by their user interface importance
@@ -720,22 +741,7 @@ class Device(IWDDBusAbstract):
             elif not scan_if_needed:
                 return None
 
-        condition = 'not obj.scanning'
-        IWD._wait_for_object_condition(self, condition)
-
-        try:
-            # Do a full scan if instructed or if hostapd isn't being used
-            if full_scan or not ctx.hostapd:
-                self.scan()
-            else:
-                self.debug_scan(ctx.get_frequencies())
-        except InProgressEx:
-            pass
-
-        condition = 'obj.scanning'
-        IWD._wait_for_object_condition(self, condition)
-        condition = 'not obj.scanning'
-        IWD._wait_for_object_condition(self, condition)
+        self._scan_and_wait(full_scan)
 
         for bus_obj in self._station.GetOrderedNetworks():
             ordered_network = OrderedNetwork(bus_obj, self._bus, self._namespace)
@@ -884,8 +890,85 @@ class Device(IWDDBusAbstract):
     def connect_bssid(self, address, wait=True):
         self._station_debug.connect_bssid(address, wait=wait)
 
+    def _has_bss(self, address):
+        networks = self._station_debug.get_networks()
+
+        for bss in networks.get(self.connected_network, []):
+            if bss['Address'].lower() == address.lower():
+                return True
+
+        return False
+
+    # A scan can miss an AP whose probe response is late.  Three such
+    # misses for one roam are not down to chance, so allow two more scans.
+    # Wait before each one, so that whatever delayed the response, such
+    # as a stalled guest, has time to pass.
+    ROAM_EXTRA_SCANS = 2
+    ROAM_EXTRA_SCAN_DELAY = 2
+
     def roam(self, address, **kwargs):
-        self._station_debug.roam(address, **kwargs)
+        '''Roam to a BSS of the connected network.
+
+           StationDebug.Roam() scans for the BSS before roaming: its
+           frequency if IWD has the BSS in its scan results, otherwise
+           every frequency, which while connected outlasts the D-Bus
+           timeout.  Either scan can miss the AP, so up to
+           ROAM_EXTRA_SCANS more are made: the hostapd frequencies are
+           scanned while IWD does not have the BSS, and Roam() is called
+           again when it returned NotFound.  Each one follows a wait of
+           ROAM_EXTRA_SCAN_DELAY seconds and is reported in the test
+           output.
+
+           The call that starts the roam is synchronous, so no event that
+           follows it is dispatched before this returns.  A call with
+           D-Bus arguments such as reply_handler is made as is.
+        '''
+        if kwargs:
+            self._station_debug.roam(address, **kwargs)
+            return
+
+        extra = 0
+        rescans = 0
+        not_found = 0
+
+        while True:
+            # Let IWD report the error if there is no connection
+            if not self.connected_network or self._has_bss(address):
+                try:
+                    self._station_debug.roam(address)
+                    return
+                except dbus.DBusException as e:
+                    if e.get_dbus_name() != IWD_SERVICE + '.NotFound':
+                        raise
+
+                not_found += 1
+                missed = 'not found by Roam()'
+                rescan = False
+            else:
+                missed = 'not in the scan results'
+                rescan = True
+
+            if extra == self.ROAM_EXTRA_SCANS:
+                raise Exception('Cannot roam to BSS %s: %s after %u extra '
+                                'scans (%u rescans, Roam() returned NotFound '
+                                '%u times)' % (address, missed, extra,
+                                                rescans, not_found))
+
+            extra += 1
+
+            # sys.stdout is discarded unless the test runner has --debug
+            print('Device.roam: BSS %s %s, %s (extra scan %u of %u)' %
+                    (address, missed,
+                    'rescanning' if rescan else 'calling it again',
+                    extra, self.ROAM_EXTRA_SCANS), file=sys.__stdout__,
+                    flush=True)
+
+            # Blocks without dispatching events, like the call to Roam()
+            time.sleep(self.ROAM_EXTRA_SCAN_DELAY)
+
+            if rescan:
+                rescans += 1
+                self._scan_and_wait()
 
     def debug_scan(self, frequencies):
         self._station_debug.scan(frequencies)
