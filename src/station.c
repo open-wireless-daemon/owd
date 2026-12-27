@@ -5498,7 +5498,8 @@ static void station_force_roam_scan_destroy(void *user_data)
 	data->station->roam_scan_id = 0;
 
 	if (data->pending)
-		l_dbus_message_unref(data->pending);
+		dbus_pending_reply(&data->pending,
+					dbus_error_aborted(data->pending));
 
 	l_free(data);
 }
