@@ -67,6 +67,21 @@ class Test(unittest.TestCase):
 
         self.bss_hostapd[2].deauthenticate(device.address)
 
+    def test_disconnect_during_roam_scan(self):
+        device = self.wd.list_devices(1)[0]
+        self.connect(self.wd, device, self.bss_hostapd[0])
+
+        # An unknown BSSID forces a full scan. Queue Disconnect on the
+        # same bus connection without waiting for Roam to finish.
+        replies = []
+        device.roam('02:00:00:ff:ff:ff',
+                    reply_handler=lambda: replies.append(None),
+                    error_handler=lambda e: replies.append(e.get_dbus_name()))
+        device.disconnect()
+
+        self.wd.wait_for_object_condition(replies, 'len(obj) > 0', 5)
+        self.assertEqual(replies, ['net.connman.iwd.Aborted'])
+
     def test_disconnect_during_ft(self):
         device = self.wd.list_devices(1)[0]
         self.connect(self.wd, device, self.bss_hostapd[0])

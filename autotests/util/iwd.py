@@ -295,8 +295,9 @@ class StationDebug(IWDDBusAbstract):
         if wait:
             self._wait_for_async_op()
 
-    def roam(self, address):
-        self._iface.Roam(dbus.ByteArray.fromhex(address.replace(':', '')))
+    def roam(self, address, **kwargs):
+        mac = dbus.ByteArray.fromhex(address.replace(':', ''))
+        self._iface.Roam(mac, **kwargs)
 
     def scan(self, frequencies):
         frequencies = dbus.Array([dbus.UInt16(f) for f in frequencies])
@@ -883,8 +884,8 @@ class Device(IWDDBusAbstract):
     def connect_bssid(self, address, wait=True):
         self._station_debug.connect_bssid(address, wait=wait)
 
-    def roam(self, address):
-        self._station_debug.roam(address)
+    def roam(self, address, **kwargs):
+        self._station_debug.roam(address, **kwargs)
 
     def debug_scan(self, frequencies):
         self._station_debug.scan(frequencies)
