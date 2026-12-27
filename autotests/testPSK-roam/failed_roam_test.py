@@ -67,6 +67,30 @@ class Test(unittest.TestCase):
 
         self.bss_hostapd[2].deauthenticate(device.address)
 
+    def test_disconnect_during_ft(self):
+        device = self.wd.list_devices(1)[0]
+        self.connect(self.wd, device, self.bss_hostapd[0])
+
+        # Let the target AP receive the request but hold back its reply.
+        rule = Hwsim().rules.create()
+        self.addCleanup(rule.remove)
+        rule.prefix = '30'  # Reassociation Response
+        rule.destination = device.address
+        rule.drop = True
+        rule.enabled = True
+
+        device.roam(self.bss_hostapd[1].bssid)
+        device.wait_for_event('ft-roaming')
+        condition = 'obj.state == DeviceState.roaming'
+        self.wd.wait_for_object_condition(device, condition, 5)
+
+        device.disconnect()
+        condition = 'obj.state == DeviceState.disconnected'
+        self.wd.wait_for_object_condition(device, condition)
+
+        rule.enabled = False
+        self.connect(self.wd, device, self.bss_hostapd[0])
+
     # Tests that an associate even should cause a disconnect
     def test_ft_over_air_assoc_timeout(self):
         self.rule2.enabled = True
