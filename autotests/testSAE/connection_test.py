@@ -9,11 +9,13 @@ from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
 from hostapd import HostapdCLI
+from medium import Medium, softmac_only
 import testutil
 
 class Test(unittest.TestCase):
 
-    def validate_connection(self, wd, ssid, hostapd, expected_group):
+    def validate_connection(self, wd, ssid, hostapd, expected_group,
+                            before_connect=None):
         psk_agent = PSKAgent("secret123")
         wd.register_psk_agent(psk_agent)
 
@@ -26,6 +28,9 @@ class Test(unittest.TestCase):
         network = device.get_ordered_network(ssid, full_scan=True)
 
         self.assertEqual(network.type, NetworkType.psk)
+
+        if before_connect:
+            before_connect()
 
         network.network_object.connect(wait=False)
 
@@ -56,6 +61,34 @@ class Test(unittest.TestCase):
         ssid = 'ssidSAE-20'
         self.hostapd.reconfigure(ssid, sae_groups='20')
         self.validate_connection(self.wd, ssid, self.hostapd, 20)
+
+    @softmac_only('CMD_AUTHENTICATE needs the BSS in the kernel scan results')
+    def test_SAE_after_full_scan(self):
+        medium = Medium()
+
+        # The scan has to leave the BSS in the kernel's scan results. Hide
+        # the AP from any further scan, the connection then fails if the
+        # kernel has to find the BSS again first.
+        def hide_ap():
+            # Only a few Beacons, losing more would look like beacon loss
+            for prefix, times in (('50', None), ('80', 5)):
+                rule = medium.rules.create()
+                self.addCleanup(rule.remove)
+
+                rule.source = medium.get_radio('rad0').addresses[0]
+                rule.destination = medium.get_radio('rad2').addresses[0]
+                rule.prefix = prefix
+                rule.drop = True
+
+                if times:
+                    rule.match_times = times
+
+                rule.enabled = True
+
+        ssid = 'ssidSAE-FullScan'
+        self.hostapd.reconfigure(ssid)
+        self.validate_connection(self.wd, ssid, self.hostapd, 19,
+                                    before_connect=hide_ap)
 
     def test_SAE_H2E(self):
         ssid = 'ssidSAE-H2E'
