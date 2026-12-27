@@ -1372,6 +1372,30 @@ static void netdev_cmd_disconnect_cb(struct l_genl_msg *msg, void *user_data)
 	disconnect_cb(netdev, r, disconnect_data);
 }
 
+static void netdev_ft_deauth_cb(struct l_genl_msg *msg, void *user_data)
+{
+	struct netdev *netdev = user_data;
+	struct l_genl_msg *disconnect;
+
+	/*
+	 * The reassociation may have timed out or not left the queue.
+	 * If the target is unknown, disconnect any remaining old link.
+	 */
+	if (l_genl_msg_get_error(msg) == -ENOTCONN) {
+		disconnect = nl80211_build_disconnect(netdev->index,
+					MMPDU_REASON_CODE_DEAUTH_LEAVING);
+		netdev->disconnect_cmd_id = l_genl_family_send(nl80211,
+					disconnect, netdev_cmd_disconnect_cb,
+					netdev, NULL);
+		if (netdev->disconnect_cmd_id)
+			return;
+
+		l_genl_msg_unref(disconnect);
+	}
+
+	netdev_cmd_disconnect_cb(msg, netdev);
+}
+
 static void netdev_deauthenticate_event(struct l_genl_msg *msg,
 							struct netdev *netdev)
 {
@@ -4315,6 +4339,7 @@ int netdev_disconnect(struct netdev *netdev,
 				netdev_disconnect_cb_t cb, void *user_data)
 {
 	struct l_genl_msg *disconnect;
+	l_genl_msg_func_t callback = netdev_cmd_disconnect_cb;
 	bool send_disconnect = true;
 	bool deauth = false;
 	uint8_t aa[6];
@@ -4331,30 +4356,26 @@ int netdev_disconnect(struct netdev *netdev,
 
 	/* Only perform this if we haven't successfully fully associated yet */
 	if (!netdev->operational) {
-		/*
-		 * Three possibilities here:
-		 * 1. We do not actually have a connect in progress (work.id
-		 *    is zero), then we can bail out early with an error.
-		 * 2. We have sent CMD_CONNECT but not fully connected. The
-		 *    CMD_CONNECT needs to be canceled and a disconnect or
-		 *    deauth should be sent.
-		 * 3. Queued up the connect work, but haven't sent CMD_CONNECT
-		 *    to the kernel. This case we do not need to send a
-		 *    disconnect.
-		 */
-		if (!netdev->work.id)
+		/* FT reassociation runs without a netdev connect work item. */
+		if (!netdev->work.id && !netdev->in_ft)
 			return -ENOTCONN;
 
 		if (netdev->connect_cmd_id) {
 			l_genl_family_cancel(nl80211, netdev->connect_cmd_id);
 			netdev->connect_cmd_id = 0;
-		} else if (!wiphy_radio_work_is_running(netdev->wiphy,
-							netdev->work.id))
+		} else if (netdev->work.id &&
+				!wiphy_radio_work_is_running(netdev->wiphy,
+							netdev->work.id)) {
+			/* The connect is still queued and hasn't been sent. */
 			send_disconnect = false;
+		}
 
 		if (netdev->handshake && !netdev->associated) {
 			memcpy(aa, netdev->handshake->aa, 6);
 			deauth = true;
+
+			if (netdev->in_ft)
+				callback = netdev_ft_deauth_cb;
 		}
 
 		netdev_connect_failed(netdev, NETDEV_RESULT_ABORTED,
@@ -4373,8 +4394,7 @@ int netdev_disconnect(struct netdev *netdev,
 					MMPDU_REASON_CODE_DEAUTH_LEAVING);
 
 		netdev->disconnect_cmd_id = l_genl_family_send(nl80211,
-					disconnect, netdev_cmd_disconnect_cb,
-					netdev, NULL);
+					disconnect, callback, netdev, NULL);
 
 		if (!netdev->disconnect_cmd_id) {
 			l_genl_msg_unref(disconnect);
