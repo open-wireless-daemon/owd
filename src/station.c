@@ -1502,6 +1502,7 @@ static struct scan_freq_set *station_get_allowed_freqs(struct station *station)
 
 static uint32_t station_scan_trigger(struct station *station,
 					struct scan_freq_set *freqs,
+					bool flush,
 					scan_trigger_func_t triggered,
 					scan_notify_func_t notify,
 					scan_destroy_func_t destroy)
@@ -1510,7 +1511,7 @@ static uint32_t station_scan_trigger(struct station *station,
 	struct scan_parameters params;
 
 	memset(&params, 0, sizeof(params));
-	params.flush = true;
+	params.flush = flush;
 	params.freqs = freqs;
 
 	if (wiphy_can_randomize_mac_addr(station->wiphy) ||
@@ -1627,7 +1628,7 @@ static int station_quick_scan_trigger(struct station *station)
 		return -ENOTSUP;
 
 	station->quick_scan_id = station_scan_trigger(station,
-						known_freq_set,
+						known_freq_set, true,
 						station_quick_scan_triggered,
 						station_quick_scan_results,
 						station_quick_scan_destroy);
@@ -4520,6 +4521,41 @@ static void station_dbus_scan_triggered(int err, void *user_data)
 
 static bool station_dbus_scan_subset(struct station *station);
 
+struct dbus_scan_subset_data {
+	struct station *station;
+	const struct scan_freq_set *freqs;
+};
+
+static bool bss_match_freq(const void *a, const void *b)
+{
+	const struct scan_bss *bss_a = a;
+	const struct scan_bss *bss_b = b;
+
+	return bss_a->frequency == bss_b->frequency && bss_match(a, b);
+}
+
+static bool bss_free_if_from_other_subset(void *data, void *user_data)
+{
+	struct scan_bss *bss = data;
+	const struct dbus_scan_subset_data *subset = user_data;
+	struct station *station = subset->station;
+
+	if (scan_freq_set_contains(subset->freqs, bss->frequency))
+		return false;
+
+	/* The kernel does not flush the BSS we are connected to either */
+	if (station->connected_bss && bss_match(bss, station->connected_bss))
+		return false;
+
+	/* Keep a BSS first heard while another frequency was scanned */
+	if (!l_queue_find(station->bss_list, bss_match_freq, bss))
+		return false;
+
+	scan_bss_free(bss);
+
+	return true;
+}
+
 static bool station_dbus_scan_results(int err, struct l_queue *bss_list,
 					const struct scan_freq_set *freqs,
 					void *userdata)
@@ -4531,6 +4567,23 @@ static bool station_dbus_scan_results(int err, struct l_queue *bss_list,
 	if (err) {
 		station_dbus_scan_done(station, true);
 		return false;
+	}
+
+	/*
+	 * Only the first subset flushed the kernel's scan results, so the
+	 * BSSes found by the previous subsets are reported again.  Those
+	 * are in our list and not on the frequencies of this subset.  They
+	 * have been processed, with the survey data of their own subset.
+	 */
+	if (station->dbus_scan_subset_idx > 0) {
+		struct dbus_scan_subset_data subset = {
+			.station = station,
+			.freqs = freqs,
+		};
+
+		l_queue_foreach_remove(bss_list,
+					bss_free_if_from_other_subset,
+					&subset);
 	}
 
 	last_subset = next_idx >= L_ARRAY_SIZE(station->scan_freqs_order) ||
@@ -4549,8 +4602,17 @@ static bool station_dbus_scan_subset(struct station *station)
 {
 	unsigned int idx = station->dbus_scan_subset_idx;
 
+	/*
+	 * The subsets are parts of one scan and their results are merged
+	 * into one BSS list.  Flush the kernel's scan results only before
+	 * the first subset.  Flushing before the others as well would make
+	 * the kernel forget the BSSes found so far while they stay in our
+	 * list, and a connection to one of them would then depend on the
+	 * BSS being found again by a rescan of its frequency.
+	 */
 	station->dbus_scan_id = station_scan_trigger(station,
 						station->scan_freqs_order[idx],
+						idx == 0,
 						station_dbus_scan_triggered,
 						station_dbus_scan_results,
 						NULL);
@@ -5766,7 +5828,7 @@ static struct l_dbus_message *station_debug_scan(struct l_dbus *dbus,
 		l_debug("added frequency %u", freqs[i]);
 	}
 
-	station->dbus_scan_id = station_scan_trigger(station, freq_set,
+	station->dbus_scan_id = station_scan_trigger(station, freq_set, true,
 						station_debug_scan_triggered,
 						station_debug_scan_results,
 						NULL);
