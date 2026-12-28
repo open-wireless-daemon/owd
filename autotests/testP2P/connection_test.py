@@ -48,6 +48,10 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(wpas, 'len(obj.p2p_peers) == 1', max_wait=20)
         p2p.discovery_request = False
         wpas.p2p_listen()
+        # P2P_LISTEN only queues the Listen state.  mac80211 can start it
+        # up to 1.25 s later while it ends the find, and it lasts 5 s with
+        # hwsim, so wait until it has started but not until it ends.
+        wd.wait(2)
 
         peers = p2p.get_peers()
         self.assertEqual(len(peers), 1)
