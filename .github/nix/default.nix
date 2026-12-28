@@ -10,6 +10,9 @@ let
   };
   kernels = import ./kernels.nix { inherit pkgs series; };
   integration = suite == "integration";
+  # The 6.6.97 backport of 32d0b58079ed broke channel switching.
+  # Recheck this workaround when moving off the affected kernel pin.
+  fixChannelSwitch = integration && kernels.kernel.version == "6.6.164";
   suiteTimeout = 2 * 60 * 60;
   python = if !integration then pkgs.python312 else
     pkgs.python312.withPackages (p: with p; [
@@ -66,6 +69,8 @@ let
     globalTimeout = suiteTimeout + 30 * 60;
     nodes.machine = { ... }: {
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
+      boot.extraModulePackages = lib.optional fixChannelSwitch
+        (import ./mac80211.nix { inherit pkgs; inherit (kernels) kernel; });
       boot.kernelParams = lib.optional integration "rcupdate.rcu_expedited=1";
       boot.kernelModules = [
         "af_alg" "algif_hash" "algif_skcipher" "algif_aead"
@@ -129,6 +134,7 @@ assert !sanitizers || (cc == "clang" && libc == "glibc");
   in assert kernel.outPath == kernels.kernel.outPath;
     lib.unique (map toString ([
       kernel (kernel.modules or kernel.out) kernel.configfile
-    ] ++ lib.concatMap (stdenv: [ stdenv.cc stdenv ]) toolchains));
+    ] ++ lib.optional fixChannelSwitch kernel.dev
+      ++ lib.concatMap (stdenv: [ stdenv.cc stdenv ]) toolchains));
   driver = test.driver;
 }
