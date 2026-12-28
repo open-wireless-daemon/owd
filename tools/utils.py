@@ -261,8 +261,15 @@ class Process(subprocess.Popen):
 				return False
 			return True
 
-		Namespace.non_block_wait(_wait, wait, socket,
-				exception=Exception("Timed out waiting for %s" % socket))
+		# Creating the socket does not wake the main loop, so check at
+		# least once a second.
+		poll = GLib.timeout_add(1000, lambda: True)
+
+		try:
+			Namespace.non_block_wait(_wait, wait, socket,
+					exception=Exception("Timed out waiting for %s" % socket))
+		finally:
+			GLib.source_remove(poll)
 
 	def wait_for_service(self, ns, service, wait):
 		def _wait(ns, service):
