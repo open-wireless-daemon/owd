@@ -5,6 +5,7 @@ import sys
 
 sys.path.append('../util')
 import iwd
+from config import ctx
 from iwd import IWD
 from iwd import NetworkType
 
@@ -32,7 +33,7 @@ class Test(unittest.TestCase):
         """
             Tests that IWD first tries a limited scan, then a full scan after
             an AP directed roam. After the full scan yields no results IWD
-            should stop trying to roam.
+            should wait for a new roam trigger.
         """
         self.initial_connection()
 
@@ -52,9 +53,22 @@ class Test(unittest.TestCase):
         self.device.wait_for_event("full-roam-scan")
         self.device.wait_for_event("no-roam-candidates", timeout=30)
 
-        # IWD should not trigger a roam again after the above 2 failures.
-        with self.assertRaises(TimeoutError):
-            self.device.wait_for_event("roam-scan-triggered", timeout=60)
+        # A busy host can delay beacons long enough for mac80211 to
+        # report beacon loss. Repeated reports rearm the same roam timer.
+        beacon_loss = False
+
+        def check_scans():
+            nonlocal beacon_loss
+
+            for event, _ in self.device.drain_events():
+                if event == "beacon-loss-roam":
+                    beacon_loss = True
+                elif event == "roam-scan-triggered":
+                    self.assertTrue(beacon_loss,
+                                    "Roam scan without a new trigger")
+                    beacon_loss = False
+
+        ctx.non_block_wait(check_scans, 60, exception=False)
 
     def test_bad_candidate_list(self):
         """

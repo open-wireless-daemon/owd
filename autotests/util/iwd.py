@@ -318,6 +318,11 @@ class StationDebug(IWDDBusAbstract):
     def clear_events(self):
         self._events = []
 
+    def drain_events(self):
+        """Consume pending station events in arrival order."""
+        while self._events:
+            yield self._events.pop()
+
     def wait_for_event(self, event, timeout=10):
         return ctx.non_block_wait(self._poll_event, timeout, event,
                                     exception=TimeoutError("waiting for event"))
@@ -998,6 +1003,9 @@ class Device(IWDDBusAbstract):
 
     def clear_events(self):
         self._station_debug.clear_events()
+
+    def drain_events(self):
+        return self._station_debug.drain_events()
 
     def event_ocurred(self, event):
         return self._station_debug.event_ocurred(event)
