@@ -3789,6 +3789,12 @@ static void station_disconnect_event(struct station *station, void *event_data)
 	case STATION_STATE_NETCONFIG:
 		iwd_notice(IWD_NOTICE_DISCONNECT_INFO, "reason: %u",
 					l_get_u16(event_data));
+
+		/* Connect can still be pending during netconfig. */
+		if (station->connect_pending)
+			dbus_pending_reply(&station->connect_pending,
+				dbus_error_failed(station->connect_pending));
+
 		station_disassociated(station);
 		return;
 	default:
