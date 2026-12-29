@@ -7153,7 +7153,7 @@ static void print_attributes(int indent, const struct attr_entry *table,
 				printf("malformed packet\n");
 			break;
 		case ATTR_U64:
-			val64 = *((uint64_t *) NLA_DATA(nla));
+			val64 = l_get_u64(NLA_DATA(nla));
 			print_attr(indent, "%s: %"PRIu64" (0x%016"PRIx64")",
 							str, val64, val64);
 			if (NLA_PAYLOAD(nla) != 8)
@@ -7172,7 +7172,7 @@ static void print_attributes(int indent, const struct attr_entry *table,
 				printf("malformed packet\n");
 			break;
 		case ATTR_S64:
-			val_s64 = *((int64_t *) NLA_DATA(nla));
+			val_s64 = l_get_s64(NLA_DATA(nla));
 			print_attr(indent, "%s: %"PRId64, str, val_s64);
 			if (NLA_PAYLOAD(nla) != 4)
 				printf("malformed packet\n");
@@ -8014,7 +8014,7 @@ static void print_rtnl_attributes(int indent, const struct attr_entry *table,
 				printf("malformed packet\n");
 			break;
 		case ATTR_U64:
-			val64 = *((uint64_t *) RTA_DATA(attr));
+			val64 = l_get_u64(RTA_DATA(attr));
 			print_attr(indent, "%s: %"PRIu64" (0x%016"PRIx64")",
 							str, val64, val64);
 			if (payload != 8)
@@ -8033,7 +8033,7 @@ static void print_rtnl_attributes(int indent, const struct attr_entry *table,
 				printf("malformed packet\n");
 			break;
 		case ATTR_S64:
-			val_s64 = *((int64_t *) RTA_DATA(attr));
+			val_s64 = l_get_s64(RTA_DATA(attr));
 			print_attr(indent, "%s: %"PRId64, str, val_s64);
 			if (payload != 8)
 				printf("malformed packet\n");
