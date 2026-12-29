@@ -162,10 +162,13 @@ class Test(unittest.TestCase):
         with open('/tmp/iwd/.known_network.freq', 'w') as f:
             config.write(f)
 
-        # A beacon received before the first retune can let us autoconnect
-        # on 2412 MHz. Leave only the 5 GHz AP for the full scan to find.
-        self.ssidccmp_2g_rule.drop = True
-        self.addCleanup(setattr, self.ssidccmp_2g_rule, 'drop', False)
+        # The radio can still be on either AP's channel. A beacon received
+        # between the quick scan trigger and the first retune survives
+        # FLUSH and can trigger autoconnect before the full scan.
+        rules = (self.ssidccmp_2g_rule, self.ssidccmp_5g_rule)
+        for rule in rules:
+            rule.drop = True
+            self.addCleanup(setattr, rule, 'drop', False)
 
         self.wd = IWD(True)
 
@@ -180,6 +183,9 @@ class Test(unittest.TestCase):
             self.assertCountEqual(freqs, [2417, 2422, 2427, 2432, 2437])
 
         device.wait_for_event("autoconnect_full")
+
+        for rule in rules:
+            rule.drop = False
 
         condition = "obj.scanning == True"
         self.wd.wait_for_object_condition(device, condition)
