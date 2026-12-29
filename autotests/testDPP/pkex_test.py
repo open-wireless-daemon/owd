@@ -11,8 +11,9 @@ from hostapd import HostapdCLI
 from medium import FULLMAC, current
 from medium import Medium
 from config import ctx
-from time import time
+from time import time, sleep
 import os
+import signal
 
 class Test(unittest.TestCase):
     def start_wpas_pkex(self, code, curve=None, **kwargs):
@@ -102,6 +103,58 @@ class Test(unittest.TestCase):
         self.restart_wpas_if_needed()
 
         self.wpas.wait_for_event("DPP-AUTH-SUCCESS")
+
+    def test_pkex_enrollee_late_tx_status(self):
+        def exchange_rule(subtype):
+            rule = self.medium.rules.create()
+            self.addCleanup(rule.remove)
+            rule.prefix = 'd0'
+            rule.match_offset = 24
+            rule.match = '04 09 50 6f 9a 1a 01 ' + subtype
+            rule.match_times = 64
+            return rule
+
+        # Have the Exchange Response arrive before the broadcast Request's
+        # no-ACK status, both within the enrollee's 200 ms dwell.
+        response = exchange_rule('08')
+        response.delay = 120
+        status = exchange_rule('07')
+        self.medium.delay_broadcast_status(status, 170, spare_radio='rad1')
+        response.enabled = True
+        status.enabled = True
+
+        self.start_wpas_pkex('secret123', identifier="test")
+        self.device[0].dpp_pkex_enroll('secret123', identifier="test")
+
+        # The enrollee normally sends the Commit-Reveal Request within
+        # a few milliseconds of the response. Stop it while both events
+        # are in flight so that it reads them back to back.
+        iwd = self.wd._iwd_proc
+        request = f"DPP-RX src={self.device[0].address} freq=2437 type=7"
+
+        for i in range(10):
+            self.wpas.wait_for_event(request, timeout=30)
+            iwd.send_signal(signal.SIGSTOP)
+            try:
+                data = self.wpas.wait_for_event("DPP-TX-STATUS")
+                if "result=SUCCESS" in data:
+                    # Let both events queue before iwd reads either one.
+                    sleep(0.2)
+                    break
+            finally:
+                iwd.send_signal(signal.SIGCONT)
+
+            # wpa_supplicant can hold the response until its next listen
+            # period, after the enrollee's dwell. See the comment above
+            # restart_wpas_if_needed().
+            self.stop_wpas_pkex()
+            self.start_wpas_pkex('secret123', identifier="test")
+        else:
+            raise Exception("wpa_supplicant's Exchange Response was not ACKed")
+
+        self.wpas.wait_for_event("DPP-AUTH-SUCCESS")
+        self.assertLess(response.match_times, 64)
+        self.assertLess(status.match_times, 64)
 
     def test_pkex_iwd_as_enrollee_retransmit(self):
         self.rule_reveal_req.enabled = True
