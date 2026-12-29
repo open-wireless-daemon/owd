@@ -12,7 +12,7 @@ from hostapd import HostapdCLI
 
 class Test(unittest.TestCase):
 
-    def validate_connection(self, wd):
+    def validate_connection(self, wd, ssid):
         networks = []
 
         psk_agent = PSKAgent(["secret123"] * 4)
@@ -22,7 +22,7 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(devices)
 
         for i in range(len(devices)):
-            network = devices[i].get_ordered_network('ssidSAE-Clogging', full_scan=True)
+            network = devices[i].get_ordered_network(ssid, full_scan=True)
             self.assertEqual(network.type, NetworkType.psk)
             networks.append(network)
 
@@ -46,17 +46,20 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_SAE_H2E_Group20(self):
-        self.hostapd.set_value('sae_pwe', '1');
-        self.hostapd.set_value('sae_groups', '20');
+        # Avoid reusing a cached probe response that lacks H2E support.
+        ssid = 'ssidSAE-Clogging-H2E'
+        self.hostapd.set_value('ssid', ssid)
+        self.hostapd.set_value('sae_pwe', '1')
+        self.hostapd.set_value('sae_groups', '20')
         self.hostapd.reload()
         self.hostapd.wait_for_event("AP-ENABLED")
         wd = IWD(True)
-        self.validate_connection(wd)
+        self.validate_connection(wd, ssid)
         wd.clear_storage()
 
     def test_SAE(self):
         wd = IWD(True)
-        self.validate_connection(wd)
+        self.validate_connection(wd, 'ssidSAE-Clogging')
         wd.clear_storage()
 
     def setUp(self):
