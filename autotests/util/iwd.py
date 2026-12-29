@@ -1433,20 +1433,26 @@ class P2PPeer(IWDDBusAbstract):
 
 
 class DeviceList(Mapping):
-    def __init__(self, iwd):
+    def __init__(self, namespace):
         self._dict = {}
         self._p2p_dict = {}
-        self._namespace = iwd.namespace
+        self._namespace = namespace
+        self._matches = []
 
-        iwd._object_manager.connect_to_signal("InterfacesAdded",
-                                               self._interfaces_added_handler)
-        iwd._object_manager.connect_to_signal("InterfacesRemoved",
-                                               self._interfaces_removed_handler)
+    def watch(self, manager):
+        signals = (("InterfacesAdded", self._interfaces_added_handler),
+                   ("InterfacesRemoved", self._interfaces_removed_handler))
+        for signal, handler in signals:
+            self._matches.append(manager.connect_to_signal(signal, handler))
 
-        objects = iwd._object_manager.GetManagedObjects()
+        objects = manager.GetManagedObjects()
 
         for path, interfaces in objects.items():
             self._interfaces_added_handler(path, interfaces)
+
+    def close(self):
+        while self._matches:
+            self._matches.pop().remove()
 
     def __getitem__(self, key):
         return self._dict.__getitem__(key)
@@ -1494,6 +1500,7 @@ class IWD(AsyncOpAbstract):
         self.namespace = namespace
         self.psk_agents = []
         self._iwd_proc = None
+        self._devices = DeviceList(namespace)
         self._bus = namespace.get_bus()
         self._object_manager_if = None
 
@@ -1505,7 +1512,11 @@ class IWD(AsyncOpAbstract):
                                                         iwd_storage_dir,
                                                         developer_mode)
 
-        self._devices = DeviceList(self)
+            # The runner can kill iwd before the test releases this instance.
+            if self._iwd_proc.cleanup_stack is not None:
+                self._iwd_proc.cleanup_stack.callback(self._devices.close)
+
+        self._devices.watch(self._object_manager)
 
         # Weak to make sure the test's reference to @self is the only counted
         # reference so that __del__ gets called when it's released. This is only
@@ -1515,6 +1526,8 @@ class IWD(AsyncOpAbstract):
             IWD._default_instance = weakref.ref(self)
 
     def stop(self):
+        # Waiting for iwd to exit can dispatch queued InterfacesAdded signals.
+        self._devices.close()
         if self._iwd_proc is not None:
             self.namespace.stop_process(self._iwd_proc)
             self._iwd_proc = None
