@@ -60,6 +60,7 @@
 #define DPP_FRAME_MAX_RETRIES 5
 #define DPP_FRAME_RETRY_TIMEOUT 1
 #define DPP_AUTH_PROTO_TIMEOUT 10
+#define DPP_AUTH_RESP_TIMEOUT 5
 #define DPP_CONNECT_SCAN_TIMEOUT 30
 #define DPP_PKEX_PROTO_TIMEOUT 120
 #define DPP_PKEX_PROTO_PER_FREQ_TIMEOUT 10
@@ -179,6 +180,8 @@ struct dpp_sm {
 	size_t frame_size;
 	struct l_timeout *retry_timeout;
 	struct l_timeout *confirm_timeout;
+	/* Wait for the response to a request sent after a chirp */
+	struct l_timeout *auth_resp_timeout;
 
 	struct l_dbus_message *pending;
 
@@ -539,6 +542,9 @@ static void dpp_reset(struct dpp_sm *dpp)
 	}
 
 	dpp_clear_pending_frame(dpp);
+
+	l_timeout_remove(dpp->auth_resp_timeout);
+	dpp->auth_resp_timeout = NULL;
 
 	if (dpp->pkex_scan_id) {
 		scan_cancel(dpp->wdev_id, dpp->pkex_scan_id);
@@ -2546,6 +2552,8 @@ static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 	 * status may still be pending or we may have scheduled a retry.
 	 */
 	dpp_clear_pending_frame(dpp);
+	l_timeout_remove(dpp->auth_resp_timeout);
+	dpp->auth_resp_timeout = NULL;
 	dpp_finish_channel_switch(dpp);
 	dpp->current_freq = dpp->new_freq;
 
@@ -2553,6 +2561,36 @@ static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 		dpp->state = DPP_STATE_WAIT_CONFIRM_ACK;
 
 	dpp_send_authenticate_confirm(dpp);
+}
+
+/*
+ * Easy Connect 3.0 Section 6.3.1.2
+ * "If the timer expires without a response from the Responder, the
+ * Initiator shall wait for a new Presence Announcement frame from the
+ * Responder."
+ */
+static void dpp_presence_resume(struct dpp_sm *dpp)
+{
+	l_debug("No Authentication Response, waiting for a new chirp");
+
+	l_timeout_remove(dpp->auth_resp_timeout);
+	dpp->auth_resp_timeout = NULL;
+
+	dpp_clear_pending_frame(dpp);
+	dpp->frame_retry = 0;
+	dpp->channel_switch = false;
+
+	dpp->state = DPP_STATE_PRESENCE;
+	dpp->current_freq = dpp->freqs[dpp->freqs_idx];
+
+	dpp_start_offchannel(dpp, dpp->current_freq);
+}
+
+static void dpp_auth_resp_timeout(struct l_timeout *timeout, void *user_data)
+{
+	struct dpp_sm *dpp = user_data;
+
+	dpp_presence_resume(dpp);
 }
 
 static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
@@ -2641,7 +2679,12 @@ static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
 
 	dpp->state = DPP_STATE_AUTHENTICATING;
 
-	dpp_send_authenticate_request(dpp);
+	if (!dpp_send_authenticate_request(dpp))
+		return;
+
+	dpp->auth_resp_timeout = l_timeout_create(DPP_AUTH_RESP_TIMEOUT,
+						dpp_auth_resp_timeout,
+						dpp, NULL);
 }
 
 static void dpp_pkex_bad_group(struct dpp_sm *dpp, uint16_t group)
@@ -3708,7 +3751,12 @@ static void dpp_mlme_notify(struct l_genl_msg *msg, void *user_data)
 
 retransmit:
 	if (dpp->frame_retry > DPP_FRAME_MAX_RETRIES) {
-		dpp_reset(dpp);
+		/* The enrollee will chirp again, so keep listening for it */
+		if (dpp->auth_resp_timeout)
+			dpp_presence_resume(dpp);
+		else
+			dpp_reset(dpp);
+
 		return;
 	}
 
