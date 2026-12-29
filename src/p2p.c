@@ -1955,8 +1955,7 @@ static bool p2p_provision_scan_notify(int err, struct l_queue *bss_list,
 		dev->conn_peer_capability = *capability;
 		p2p_device_interface_create(dev);
 		l_queue_remove(bss_list, bss);
-		l_queue_destroy(bss_list,
-				(l_queue_destroy_func_t) scan_bss_free);
+		scan_bss_list_free(bss_list);
 		return true;
 	}
 

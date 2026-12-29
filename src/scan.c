@@ -1864,6 +1864,16 @@ void scan_bss_free(struct scan_bss *bss)
 	l_free(bss);
 }
 
+static void scan_bss_destroy(void *data)
+{
+	scan_bss_free(data);
+}
+
+void scan_bss_list_free(struct l_queue *bss_list)
+{
+	l_queue_destroy(bss_list, scan_bss_destroy);
+}
+
 int scan_bss_get_rsn_info(const struct scan_bss *bss, struct ie_rsn_info *info)
 {
 	/*
@@ -2031,8 +2041,7 @@ static void scan_finished(struct scan_context *sc,
 		new_owner = callback(err, bss_list, freqs, userdata);
 
 	if (bss_list && !new_owner)
-		l_queue_destroy(bss_list,
-				(l_queue_destroy_func_t) scan_bss_free);
+		scan_bss_list_free(bss_list);
 
 	if (!sr)
 		return;
@@ -2059,8 +2068,7 @@ static void get_scan_done(void *user)
 		scan_finished(sc, 0, results->bss_list,
 						results->freqs, results->sr);
 	else
-		l_queue_destroy(results->bss_list,
-				(l_queue_destroy_func_t) scan_bss_free);
+		scan_bss_list_free(results->bss_list);
 
 	if (!results->sr)
 		scan_freq_set_free(results->freqs);
@@ -2526,8 +2534,7 @@ static void get_fw_scan_done(void *userdata)
 						sr->userdata);
 
 	if (!new_owner)
-		l_queue_destroy(results->bss_list,
-				(l_queue_destroy_func_t) scan_bss_free);
+		scan_bss_list_free(results->bss_list);
 
 	if (sr->destroy)
 		sr->destroy(sr->userdata);
@@ -2567,8 +2574,7 @@ bool scan_get_firmware_scan(uint64_t wdev_id, scan_notify_func_t notify,
 							results,
 							get_fw_scan_done);
 	if (!sc->get_fw_scan_cmd_id) {
-		l_queue_destroy(results->bss_list,
-				(l_queue_destroy_func_t) scan_bss_free);
+		scan_bss_list_free(results->bss_list);
 		l_free(results);
 		l_free(sr);
 		return false;
