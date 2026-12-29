@@ -2048,6 +2048,22 @@ static int ap_parse_supported_rates(struct ie_tlv_iter *iter,
 	return 0;
 }
 
+static void ap_sta_set_assoc_ies(struct sta_state *sta, const uint8_t *ies,
+					size_t ies_len, const uint8_t *rsn)
+{
+	l_free(sta->assoc_ies);
+
+	if (rsn) {
+		sta->assoc_ies = l_memdup(ies, ies_len);
+		sta->assoc_ies_len = ies_len;
+		sta->assoc_rsne = sta->assoc_ies + (rsn - ies);
+	} else {
+		sta->assoc_ies = NULL;
+		sta->assoc_ies_len = 0;
+		sta->assoc_rsne = NULL;
+	}
+}
+
 /*
  * This handles both the Association and Reassociation Request frames.
  * Association Request is documented in 802.11-2016 9.3.3.6 (frame format),
@@ -2297,16 +2313,7 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 
 	sta->rates = l_steal_ptr(rates);
 
-	l_free(sta->assoc_ies);
-
-	if (rsn) {
-		sta->assoc_ies = l_memdup(ies, ies_len);
-		sta->assoc_ies_len = ies_len;
-		sta->assoc_rsne = sta->assoc_ies + (rsn - ies);
-	} else {
-		sta->assoc_ies = NULL;
-		sta->assoc_rsne = NULL;
-	}
+	ap_sta_set_assoc_ies(sta, ies, ies_len, rsn);
 
 	sta->assoc_resp_cmd_id = ap_assoc_resp(ap, sta, sta->addr,
 					MMPDU_STATUS_CODE_SUCCESS, reassoc,
@@ -2946,11 +2953,11 @@ static void ap_ifaddr4_added_cb(int error, uint16_t type, const void *data,
 }
 
 static bool ap_parse_new_station_ies(const void *data, uint16_t len,
-					uint8_t **rsn_out,
+					const uint8_t **rsn_out,
 					struct l_uintset **rates_out)
 {
 	struct ie_tlv_iter iter;
-	uint8_t *rsn = NULL;
+	const uint8_t *rsn = NULL;
 	struct l_uintset *rates = NULL;
 
 	ie_tlv_iter_init(&iter, data, len);
@@ -2961,8 +2968,7 @@ static bool ap_parse_new_station_ies(const void *data, uint16_t len,
 			if (rsn || ie_parse_rsne(&iter, NULL) < 0)
 				goto parse_error;
 
-			rsn = l_memdup(ie_tlv_iter_get_data(&iter) - 2,
-					ie_tlv_iter_get_length(&iter) + 2);
+			rsn = ie_tlv_iter_get_data(&iter) - 2;
 			break;
 		case IE_TYPE_EXTENDED_SUPPORTED_RATES:
 			if (rates || ap_parse_supported_rates(&iter, &rates) <
@@ -2983,9 +2989,6 @@ static bool ap_parse_new_station_ies(const void *data, uint16_t len,
 	return true;
 
 parse_error:
-	if (rsn)
-		l_free(rsn);
-
 	if (rates)
 		l_uintset_free(rates);
 
@@ -3000,7 +3003,9 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 	uint16_t len;
 	const void *data;
 	const uint8_t *mac = NULL;
-	uint8_t *assoc_rsne = NULL;
+	const uint8_t *assoc_rsne;
+	const uint8_t *ies = NULL;
+	uint16_t ies_len = 0;
 
 	if (!l_genl_attr_init(&attr, msg))
 		return;
@@ -3008,24 +3013,24 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 	while (l_genl_attr_next(&attr, &type, &len, &data)) {
 		switch (type) {
 		case NL80211_ATTR_IE:
-			if (assoc_rsne)
-				goto cleanup;
-
-			if (!ap_parse_new_station_ies(data, len, &assoc_rsne,
-							NULL))
+			if (ies)
 				return;
+
+			ies = data;
+			ies_len = len;
 			break;
 		case NL80211_ATTR_MAC:
 			if (len != 6)
-				goto cleanup;
+				return;
 
 			mac = data;
 			break;
 		}
 	}
 
-	if (!assoc_rsne || !mac)
-		goto cleanup;
+	if (!mac || !ies || !ap_parse_new_station_ies(ies, ies_len,
+					&assoc_rsne, NULL) || !assoc_rsne)
+		return;
 
 	/*
 	 * Softmac's should already have a station created. The above check
@@ -3033,12 +3038,12 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 	 */
 	sta = l_queue_find(ap->sta_states, ap_sta_match_addr, mac);
 	if (sta)
-		goto cleanup;
+		return;
 
 	sta = l_new(struct sta_state, 1);
 	memcpy(sta->addr, mac, 6);
 	sta->ap = ap;
-	sta->assoc_rsne = assoc_rsne;
+	ap_sta_set_assoc_ies(sta, ies, ies_len, assoc_rsne);
 	sta->aid = ++ap->last_aid;
 
 	sta->associated = true;
@@ -3060,11 +3065,6 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 		l_error("Issuing SET_STATION failed");
 		ap_del_station(sta, MMPDU_REASON_CODE_UNSPECIFIED, true);
 	}
-
-	return;
-
-cleanup:
-	l_free(assoc_rsne);
 }
 
 static void ap_handle_del_station(struct ap_state *ap, struct l_genl_msg *msg)
