@@ -1008,7 +1008,7 @@ static void dpp_known_network_watch(enum known_networks_event event,
 
 static void dpp_handle_config_response_frame(const struct mmpdu_header *frame,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct dpp_sm *dpp = user_data;
 	const uint8_t *ptr = body;
@@ -1291,7 +1291,7 @@ static bool dpp_check_config_header(const uint8_t *ptr)
 
 static void dpp_handle_config_request_frame(const struct mmpdu_header *frame,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct dpp_sm *dpp = user_data;
 	const uint8_t *ptr = body;
@@ -2558,7 +2558,7 @@ static void authenticate_response(struct dpp_sm *dpp, const uint8_t *from,
 static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
 						const uint8_t *from,
 						const uint8_t *body,
-						size_t body_len)
+						size_t body_len, uint32_t freq)
 {
 	struct dpp_attr_iter iter;
 	enum dpp_attribute_type type;
@@ -2623,6 +2623,21 @@ static void dpp_handle_presence_announcement(struct dpp_sm *dpp,
 	 * initial keys.
 	 */
 	memcpy(dpp->peer_addr, from, 6);
+
+	/*
+	 * A chirp can arrive on the connected channel while we are
+	 * listening on a URI channel. Reply where the peer is listening.
+	 */
+	if (freq && freq != dpp->current_freq) {
+		dpp->current_freq = freq;
+
+		if (freq != dpp->new_freq)
+			dpp_start_offchannel(dpp, freq);
+		else if (dpp->offchannel_id) {
+			offchannel_cancel(dpp->wdev_id, dpp->offchannel_id);
+			dpp->offchannel_id = 0;
+		}
+	}
 
 	dpp->state = DPP_STATE_AUTHENTICATING;
 
@@ -3529,7 +3544,7 @@ failed:
 
 static void dpp_handle_frame(const struct mmpdu_header *frame,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct dpp_sm *dpp = user_data;
 	const uint8_t *ptr;
@@ -3560,7 +3575,7 @@ static void dpp_handle_frame(const struct mmpdu_header *frame,
 		break;
 	case DPP_FRAME_PRESENCE_ANNOUNCEMENT:
 		dpp_handle_presence_announcement(dpp, frame->address_2,
-							body, body_len);
+						body, body_len, freq);
 		break;
 	case DPP_FRAME_PKEX_XCHG_RESPONSE:
 		dpp_handle_pkex_exchange_response(dpp, frame->address_2, body,
