@@ -568,8 +568,10 @@ static void dpp_reset(struct dpp_sm *dpp)
 	}
 }
 
-static void dpp_free(struct dpp_sm *dpp)
+static void dpp_free(void *data)
 {
+	struct dpp_sm *dpp = data;
+
 	dpp_reset(dpp);
 
 	if (dpp->own_asn1) {
@@ -4687,7 +4689,7 @@ static void dpp_exit(void)
 	l_genl_family_free(nl80211);
 	nl80211 = NULL;
 
-	l_queue_destroy(dpp_list, (l_queue_destroy_func_t) dpp_free);
+	l_queue_destroy(dpp_list, dpp_free);
 }
 
 IWD_MODULE(dpp, dpp_init, dpp_exit);
