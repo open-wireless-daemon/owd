@@ -145,6 +145,24 @@ class Test(unittest.TestCase):
         self.start_configurator_initiator()
         self.wpas.wait_for_event('DPP-CONF-RECEIVED', timeout=30)
 
+    def test_iwd_as_configurator_initiator_second_round(self):
+        # Lose every Authentication Request of the first chirping round.
+        # wpa_supplicant listens for two seconds per channel and starts
+        # the next round after a 30 second pause. iwd has to be waiting
+        # for a chirp again by then.
+        self.rule0.match = '04 09 50 6f 9a 1a 01 00'
+        self.rule0.match_times = 64
+        self.rule0.enabled = True
+
+        self.start_configurator_initiator()
+
+        # The first round is over and the second has not started.
+        self.wd.wait(15)
+        self.assertLess(self.rule0.match_times, 64)
+        self.rule0.enabled = False
+
+        self.wpas.wait_for_event('DPP-CONF-RECEIVED', timeout=60)
+
     def test_client_as_configurator(self):
         self.hapd.reload()
         self.hapd.wait_for_event('AP-ENABLED')
