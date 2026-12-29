@@ -4807,11 +4807,12 @@ static bool p2p_peer_get_connected_if(struct l_dbus *dbus,
 					void *user_data)
 {
 	struct p2p_peer *peer = user_data;
-	const char *ifname = netdev_get_name(peer->dev->conn_netdev);
+	const char *ifname;
 
 	if (!p2p_peer_operational(peer))
 		return false;
 
+	ifname = netdev_get_name(peer->dev->conn_netdev);
 	l_dbus_message_builder_append_basic(builder, 's', ifname);
 	return true;
 }
