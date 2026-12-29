@@ -474,8 +474,17 @@ static void manager_del_wiphy_event(struct l_genl_msg *msg)
 	}
 
 	wiphy = wiphy_find(id);
-	if (wiphy)
-		wiphy_destroy(wiphy);
+	if (!wiphy)
+		return;
+
+	/*
+	 * When a wiphy moves to another network namespace, cfg80211 sends
+	 * DEL_INTERFACE only for interfaces with a netdev.  Release any
+	 * remaining P2P devices while their scan contexts can still remove
+	 * their watches from the wiphy.
+	 */
+	p2p_device_destroy_for_wiphy(wiphy);
+	wiphy_destroy(wiphy);
 }
 
 static void manager_interface_dump_callback(struct l_genl_msg *msg,

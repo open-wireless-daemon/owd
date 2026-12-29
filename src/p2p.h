@@ -24,8 +24,10 @@
 
 struct l_genl_msg;
 struct p2p_device;
+struct wiphy;
 
 struct p2p_device *p2p_device_update_from_genl(struct l_genl_msg *msg,
 						bool create);
 bool p2p_device_destroy(struct p2p_device *dev);
+void p2p_device_destroy_for_wiphy(struct wiphy *wiphy);
 struct p2p_device *p2p_device_find(uint64_t wdev_idx);

@@ -4478,6 +4478,22 @@ bool p2p_device_destroy(struct p2p_device *dev)
 	return true;
 }
 
+static bool p2p_device_match_wiphy(const void *data, const void *user_data)
+{
+	const struct p2p_device *dev = data;
+
+	return dev->wiphy == user_data;
+}
+
+void p2p_device_destroy_for_wiphy(struct wiphy *wiphy)
+{
+	struct p2p_device *dev;
+
+	while ((dev = l_queue_remove_if(p2p_device_list,
+					p2p_device_match_wiphy, wiphy)))
+		p2p_device_free(dev);
+}
+
 static bool p2p_device_get_enabled(struct l_dbus *dbus,
 					struct l_dbus_message *message,
 					struct l_dbus_message_builder *builder,
