@@ -206,11 +206,16 @@ static void __eap_tls_common_state_reset(struct eap_state *eap)
 	}
 }
 
+static void cert_destroy(void *data)
+{
+	l_cert_free(data);
+}
+
 static void __eap_tls_common_state_free(struct eap_tls_state *eap_tls)
 {
 	if (eap_tls->ca_cert)
-		l_queue_destroy(eap_tls->ca_cert,
-					(l_queue_destroy_func_t)l_cert_free);
+		l_queue_destroy(eap_tls->ca_cert, cert_destroy);
+
 	if (eap_tls->client_cert)
 		l_certchain_free(eap_tls->client_cert);
 
@@ -678,8 +683,7 @@ static bool eap_tls_tunnel_init(struct eap_state *eap)
 
 	if (eap_tls->ca_cert) {
 		if (!l_tls_set_cacert(eap_tls->tunnel, eap_tls->ca_cert)) {
-			l_queue_destroy(eap_tls->ca_cert,
-					(l_queue_destroy_func_t)l_cert_free);
+			l_queue_destroy(eap_tls->ca_cert, cert_destroy);
 			eap_tls->ca_cert = NULL;
 			l_error("%s: Error settings CA certificates.",
 					eap_get_method_name(eap));
@@ -1022,8 +1026,7 @@ int eap_tls_common_settings_check(struct l_settings *settings,
 			return -EIO;
 		}
 
-		l_queue_destroy(cacerts,
-				(l_queue_destroy_func_t) l_cert_free);
+		l_queue_destroy(cacerts, cert_destroy);
 		have_cacerts = true;
 	}
 
