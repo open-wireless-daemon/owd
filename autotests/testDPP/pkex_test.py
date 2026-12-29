@@ -71,7 +71,11 @@ class Test(unittest.TestCase):
             data = self.wpas.wait_for_event("DPP-TX")
             self.assertIn("type=8", data)
 
-            data = self.wpas.wait_for_event("DPP-TX-STATUS")
+            # Sending the Commit-Reveal Response can make wpa_supplicant
+            # discard a late TX status for the Exchange Response. The
+            # Commit-Reveal Request itself proves the response arrived.
+            request = f"DPP-RX src={self.device[0].address} freq=2437 type=9"
+            data = self.wpas.wait_for_event(("DPP-TX-STATUS", request))
             if "result=no-ACK" in data:
                 self.stop_wpas_pkex()
                 self.start_wpas_pkex('secret123', identifier="test")

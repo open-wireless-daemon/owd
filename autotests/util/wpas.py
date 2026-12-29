@@ -81,18 +81,18 @@ class Wpas:
         f.close()
         return dict([[v.strip() for v in kv] for kv in [l.split('#', 1)[0].split('=', 1) for l in lines] if len(kv) == 2])
 
-    def _check_event(self, event):
-        if not event and len(self._rx_data) >= 1:
-            return self._rx_data[0]
-
-        for e in self._rx_data:
-            if event in e:
-                return e
+    def _check_event(self, events):
+        for i, data in enumerate(self._rx_data):
+            if not events or any(event in data for event in events):
+                # Keep later events for the next wait.
+                del self._rx_data[:i + 1]
+                return data
 
         return False
 
     def wait_for_event(self, event, timeout=10):
-        self._rx_data = []
+        if isinstance(event, str):
+            event = (event,)
         return ctx.non_block_wait(self._check_event, timeout, event)
 
     def wait_for_result(self, timeout=10):
