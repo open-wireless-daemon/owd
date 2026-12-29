@@ -2146,8 +2146,9 @@ static void p2p_device_fill_channel_list(struct p2p_device *dev,
 
 static bool p2p_go_negotiation_confirm_cb(const struct mmpdu_header *mpdu,
 					const void *body, size_t body_len,
-					int rssi, struct p2p_device *dev)
+					int rssi, void *user_data)
 {
+	struct p2p_device *dev = user_data;
 	struct p2p_go_negotiation_confirmation info;
 	int r;
 
@@ -2585,8 +2586,9 @@ static void p2p_go_neg_req_timeout(struct l_timeout *timeout, void *user_data)
 
 static bool p2p_go_negotiation_resp_cb(const struct mmpdu_header *mpdu,
 					const void *body, size_t body_len,
-					int rssi, struct p2p_device *dev)
+					int rssi, void *user_data)
 {
+	struct p2p_device *dev = user_data;
 	struct p2p_go_negotiation_resp resp_info;
 	struct p2p_go_negotiation_confirmation confirm_info = {};
 	uint8_t *confirm_body;
@@ -2898,8 +2900,9 @@ static void p2p_start_go_negotiation(struct p2p_device *dev)
 
 static bool p2p_provision_disc_resp_cb(const struct mmpdu_header *mpdu,
 					const void *body, size_t body_len,
-					int rssi, struct p2p_device *dev)
+					int rssi, void *user_data)
 {
+	struct p2p_device *dev = user_data;
 	struct p2p_provision_discovery_resp info;
 	int r;
 
