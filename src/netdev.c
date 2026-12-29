@@ -4742,7 +4742,7 @@ int netdev_ft_reassociate(struct netdev *netdev,
 
 static void netdev_ft_response_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 
@@ -4755,7 +4755,7 @@ static void netdev_ft_response_frame_event(const struct mmpdu_header *hdr,
 
 static void netdev_ft_auth_response_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 
@@ -4768,7 +4768,7 @@ static void netdev_ft_auth_response_frame_event(const struct mmpdu_header *hdr,
 
 static void netdev_qos_map_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 
@@ -4790,7 +4790,7 @@ static void netdev_qos_map_frame_event(const struct mmpdu_header *hdr,
 
 static void netdev_sae_external_auth_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 	const struct mmpdu_authentication *auth;
@@ -4934,7 +4934,7 @@ int netdev_neighbor_report_req(struct netdev *netdev,
 
 static void netdev_neighbor_report_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 
@@ -5053,7 +5053,7 @@ static bool netdev_send_sa_query_request(struct netdev *netdev)
 
 static void netdev_sa_query_req_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	uint8_t sa_resp[10];
 	uint8_t *ptr = sa_resp;
@@ -5139,7 +5139,7 @@ static void netdev_sa_query_req_frame_event(const struct mmpdu_header *hdr,
 
 static void netdev_sa_query_resp_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct netdev *netdev = user_data;
 	const uint8_t *ptr = body;

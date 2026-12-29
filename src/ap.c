@@ -2386,7 +2386,8 @@ static void ap_reject_class2_frame(struct ap_state *ap, const uint8_t *dest)
 
 /* 802.11-2016 9.3.3.6 */
 static void ap_assoc_req_cb(const struct mmpdu_header *hdr, const void *body,
-				size_t body_len, int rssi, void *user_data)
+				size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	struct sta_state *sta;
@@ -2413,7 +2414,8 @@ static void ap_assoc_req_cb(const struct mmpdu_header *hdr, const void *body,
 
 /* 802.11-2016 9.3.3.8 */
 static void ap_reassoc_req_cb(const struct mmpdu_header *hdr, const void *body,
-				size_t body_len, int rssi, void *user_data)
+				size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	struct sta_state *sta;
@@ -2465,7 +2467,8 @@ static void ap_probe_resp_cb(int err, void *user_data)
  * to 802.11-2016 11.1.4.3
  */
 static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
-				size_t body_len, int rssi, void *user_data)
+				size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	const struct mmpdu_probe_request *req = body;
@@ -2568,7 +2571,8 @@ static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
 
 /* 802.11-2016 9.3.3.5 (frame format), 802.11-2016 11.3.5.9 (MLME/SME) */
 static void ap_disassoc_cb(const struct mmpdu_header *hdr, const void *body,
-				size_t body_len, int rssi, void *user_data)
+				size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	struct sta_state *sta;
@@ -2640,7 +2644,8 @@ static void ap_auth_reply(struct ap_state *ap, const uint8_t *dest,
  * 802.11-2016 12.3.3.2 (MLME/SME)
  */
 static void ap_auth_cb(const struct mmpdu_header *hdr, const void *body,
-			size_t body_len, int rssi, void *user_data)
+			size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	const struct mmpdu_authentication *auth = body;
@@ -2722,7 +2727,8 @@ done:
 
 /* 802.11-2016 9.3.3.13 (frame format), 802.11-2016 11.3.4.5 (MLME/SME) */
 static void ap_deauth_cb(const struct mmpdu_header *hdr, const void *body,
-				size_t body_len, int rssi, void *user_data)
+				size_t body_len, int rssi,
+				uint32_t freq, void *user_data)
 {
 	struct ap_state *ap = user_data;
 	const struct mmpdu_deauthentication *deauth = body;
