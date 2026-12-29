@@ -7174,7 +7174,7 @@ static void print_attributes(int indent, const struct attr_entry *table,
 		case ATTR_S64:
 			val_s64 = l_get_s64(NLA_DATA(nla));
 			print_attr(indent, "%s: %"PRId64, str, val_s64);
-			if (NLA_PAYLOAD(nla) != 4)
+			if (NLA_PAYLOAD(nla) != 8)
 				printf("malformed packet\n");
 			break;
 		case ATTR_STRING:
