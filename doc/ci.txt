@@ -27,7 +27,7 @@ Up to eight unit test programs or integration modules run in parallel.
 	x86_64		GCC, glibc			Both	All
 	x86_64		Clang, glibc			Both	Latest
 	x86_64		GCC, musl			Both	Latest
-	x86_64		Clang, glibc, ASan and UBSan	Unit	Latest
+	x86_64		Clang, glibc, ASan and UBSan	Both	Latest
 	aarch64		GCC, glibc			Unit	Latest
 
 "Latest" is the newest kernel listed in .github/nix/kernels.json.

@@ -21,7 +21,7 @@ def matrix():
     for profile in profiles:
         kernels = pins if profile == baseline else [latest]
         suites = ['unit']
-        if profile['arch'] == 'x86_64' and not profile['sanitizers']:
+        if profile['arch'] == 'x86_64':
             suites.append('integration')
         for series in kernels:
             for suite in suites:
