@@ -147,6 +147,7 @@ static void adhoc_reset(struct adhoc_state *adhoc)
 
 	/* adhoc_sta_free reads this, so only clear it once they are gone */
 	adhoc->open = false;
+	adhoc->gtk_set = false;
 
 	adhoc->join_event = false;
 	if (adhoc->started) {
