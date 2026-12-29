@@ -2822,6 +2822,9 @@ static void dpp_handle_pkex_exchange_response(struct dpp_sm *dpp,
 		goto failed;
 	}
 
+	/* A late TX status for the broadcast must not restart PKEX. */
+	dpp_clear_pending_frame(dpp);
+
 	/*
 	 * Now that a response was successfully received, start another
 	 * offchannel with more time for the remainder of the protocol. After
