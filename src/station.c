@@ -6012,7 +6012,7 @@ static void station_setup_debug_interface(
 
 static void ap_roam_frame_event(const struct mmpdu_header *hdr,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	uint32_t ifindex = L_PTR_TO_UINT(user_data);
 	struct station *station = station_find(ifindex);
