@@ -73,8 +73,7 @@ static void wiphy_setup_state_free(void *data)
 {
 	struct wiphy_setup_state *state = data;
 
-	l_queue_destroy(state->default_interfaces,
-				(l_queue_destroy_func_t) l_genl_msg_unref);
+	l_queue_destroy(state->default_interfaces, nl80211_msg_destroy);
 
 	L_WARN_ON(state->pending_cmd_count);
 	l_free(state);

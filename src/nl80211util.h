@@ -28,6 +28,11 @@ struct band_freq_attrs;
 struct handshake_state;
 struct band;
 
+static inline void nl80211_msg_destroy(void *data)
+{
+	l_genl_msg_unref(data);
+}
+
 int nl80211_parse_attrs(struct l_genl_msg *msg, int tag, ...);
 int nl80211_parse_nested(struct l_genl_attr *attr, int type, int tag, ...);
 

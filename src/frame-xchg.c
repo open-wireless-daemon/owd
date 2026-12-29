@@ -249,8 +249,7 @@ static void frame_watch_group_destroy(void *data)
 						group->unicast_watch_id);
 
 	l_io_destroy(group->io);
-	l_queue_destroy(group->write_queue,
-			(l_queue_destroy_func_t) l_genl_msg_unref);
+	l_queue_destroy(group->write_queue, nl80211_msg_destroy);
 
 	/*
 	 * We may be inside a frame notification but even then use

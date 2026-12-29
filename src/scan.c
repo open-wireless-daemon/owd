@@ -187,7 +187,7 @@ static void scan_request_free(struct wiphy_radio_work_item *item)
 	if (sr->destroy)
 		sr->destroy(sr->userdata);
 
-	l_queue_destroy(sr->cmds, (l_queue_destroy_func_t) l_genl_msg_unref);
+	l_queue_destroy(sr->cmds, nl80211_msg_destroy);
 
 	scan_freq_set_free(sr->freqs_scanned);
 	scan_freq_set_free(sr->scan_freqs);
