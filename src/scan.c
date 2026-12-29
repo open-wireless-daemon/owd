@@ -217,8 +217,10 @@ static void scan_request_cancel(void *data)
 	wiphy_radio_work_done(sr->sc->wiphy, sr->work.id);
 }
 
-static void scan_context_free(struct scan_context *sc)
+static void scan_context_free(void *data)
 {
+	struct scan_context *sc = data;
+
 	l_debug("sc: %p", sc);
 
 	l_queue_destroy(sc->requests, scan_request_cancel);
@@ -2696,8 +2698,7 @@ static int scan_init(void)
 
 static void scan_exit(void)
 {
-	l_queue_destroy(scan_contexts,
-				(l_queue_destroy_func_t) scan_context_free);
+	l_queue_destroy(scan_contexts, scan_context_free);
 	scan_contexts = NULL;
 	l_genl_family_free(nl80211);
 	nl80211 = NULL;
