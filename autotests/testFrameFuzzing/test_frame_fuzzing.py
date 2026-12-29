@@ -15,6 +15,8 @@ class Test(unittest.TestCase):
     def test_beacon_crash(self):
         wd = IWD(True)
 
+        # list_devices(1) waits for the device but returns at most one.
+        wd.list_devices(1)
         devs = wd.list_devices()
 
         self.assertEqual(len(devs), 1)
