@@ -26,12 +26,19 @@ class Test(unittest.TestCase):
         self.wpas.dpp_stop_listen()
         self.wpas.dpp_configurator_remove()
 
-    def start_iwd_pkex_configurator(self, device, agent=False, profile='ssidCCMP.psk'):
+    def start_iwd_pkex_configurator(self, device, agent=False,
+                                    hidden_ssid=None):
         self.hapd.reload()
         self.hapd.wait_for_event('AP-ENABLED')
 
-        IWD.copy_to_storage(profile)
-        device.autoconnect = True
+        if hidden_ssid is None:
+            IWD.copy_to_storage('ssidCCMP.psk')
+            device.autoconnect = True
+        else:
+            # If we miss a Probe Response, autoconnect can back off past
+            # the timeout below. Retry discovery on the AP's channel.
+            IWD.copy_to_storage(hidden_ssid + '.psk')
+            device.get_ordered_network(hidden_ssid).network_object.connect()
 
         condition = 'obj.state == DeviceState.connected'
         self.wd.wait_for_object_condition(device, condition)
@@ -239,7 +246,8 @@ class Test(unittest.TestCase):
         self.wd.wait_for_object_condition(self.device[1], 'obj.scanning == True')
         self.wd.wait_for_object_condition(self.device[1], 'obj.scanning == False')
 
-        self.start_iwd_pkex_configurator(self.device[0], profile='ssidHidden.psk')
+        self.start_iwd_pkex_configurator(self.device[0],
+                                         hidden_ssid='ssidHidden')
 
         self.device[1].autoconnect = False
         self.device[1].dpp_pkex_enroll('secret123', identifier="test")
@@ -257,7 +265,8 @@ class Test(unittest.TestCase):
     def test_hidden_network(self):
         self.hapd_hidden.reload()
         self.hapd_hidden.wait_for_event('AP-ENABLED')
-        self.start_iwd_pkex_configurator(self.device[0], profile='ssidHidden.psk')
+        self.start_iwd_pkex_configurator(self.device[0],
+                                         hidden_ssid='ssidHidden')
 
         self.device[1].autoconnect = False
         self.device[1].dpp_pkex_enroll('secret123', identifier="test")
