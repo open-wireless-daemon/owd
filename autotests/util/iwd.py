@@ -887,24 +887,49 @@ class Device(IWDDBusAbstract):
     def stop_adhoc(self):
         self._prop_proxy.Set(IWD_DEVICE_INTERFACE, 'Mode', 'station')
 
-    def connect_bssid(self, address, wait=True):
-        self._station_debug.connect_bssid(address, wait=wait)
-
-    def _has_bss(self, address):
+    def _has_bss(self, address, network=None):
         networks = self._station_debug.get_networks()
 
-        for bss in networks.get(self.connected_network, []):
-            if bss['Address'].lower() == address.lower():
+        for path, bsses in networks.items():
+            if network is not None and path != network:
+                continue
+
+            if any(bss['Address'].lower() == address.lower() for bss in bsses):
                 return True
 
         return False
 
-    # A scan can miss an AP whose probe response is late.  Three such
-    # misses for one roam are not down to chance, so allow two more scans.
-    # Wait before each one, so that whatever delayed the response, such
-    # as a stalled guest, has time to pass.
-    ROAM_EXTRA_SCANS = 2
-    ROAM_EXTRA_SCAN_DELAY = 2
+    # A scan can miss an AP whose probe response is late. Allow two more
+    # scans per connection or roam. Wait before each one so that whatever
+    # delayed the response, such as a stalled guest, has time to pass.
+    BSS_EXTRA_SCANS = 2
+    BSS_EXTRA_SCAN_DELAY = 2
+
+    def _wait_for_extra_scan(self, method, address, extra, reason):
+        # sys.stdout is discarded unless the test runner has --debug
+        print('Device.%s: BSS %s %s (extra scan %u of %u)' %
+                (method, address, reason, extra, self.BSS_EXTRA_SCANS),
+                file=sys.__stdout__, flush=True)
+
+        # Block without dispatching events, like the call to Roam()
+        time.sleep(self.BSS_EXTRA_SCAN_DELAY)
+
+    def connect_bssid(self, address, wait=True):
+        # The scan may have found the SSID through a different BSS.
+        # ConnectBssid() requires the target itself in the scan results.
+        extra = 0
+        while wait and not self._has_bss(address):
+            if extra == self.BSS_EXTRA_SCANS:
+                raise Exception('Cannot connect to BSS %s: not in the scan '
+                                'results after %u extra scans' %
+                                (address, extra))
+
+            extra += 1
+            self._wait_for_extra_scan('connect_bssid', address, extra,
+                                      'not in the scan results, rescanning')
+            self._scan_and_wait()
+
+        self._station_debug.connect_bssid(address, wait=wait)
 
     def roam(self, address, **kwargs):
         '''Roam to a BSS of the connected network.
@@ -913,10 +938,10 @@ class Device(IWDDBusAbstract):
            frequency if IWD has the BSS in its scan results, otherwise
            every frequency, which while connected outlasts the D-Bus
            timeout.  Either scan can miss the AP, so up to
-           ROAM_EXTRA_SCANS more are made: the hostapd frequencies are
+           BSS_EXTRA_SCANS more are made: the hostapd frequencies are
            scanned while IWD does not have the BSS, and Roam() is called
            again when it returned NotFound.  Each one follows a wait of
-           ROAM_EXTRA_SCAN_DELAY seconds and is reported in the test
+           BSS_EXTRA_SCAN_DELAY seconds and is reported in the test
            output.
 
            The call that starts the roam is synchronous, so no event that
@@ -933,7 +958,8 @@ class Device(IWDDBusAbstract):
 
         while True:
             # Let IWD report the error if there is no connection
-            if not self.connected_network or self._has_bss(address):
+            network = self.connected_network
+            if not network or self._has_bss(address, network):
                 try:
                     self._station_debug.roam(address)
                     return
@@ -948,7 +974,7 @@ class Device(IWDDBusAbstract):
                 missed = 'not in the scan results'
                 rescan = True
 
-            if extra == self.ROAM_EXTRA_SCANS:
+            if extra == self.BSS_EXTRA_SCANS:
                 raise Exception('Cannot roam to BSS %s: %s after %u extra '
                                 'scans (%u rescans, Roam() returned NotFound '
                                 '%u times)' % (address, missed, extra,
@@ -956,15 +982,9 @@ class Device(IWDDBusAbstract):
 
             extra += 1
 
-            # sys.stdout is discarded unless the test runner has --debug
-            print('Device.roam: BSS %s %s, %s (extra scan %u of %u)' %
-                    (address, missed,
-                    'rescanning' if rescan else 'calling it again',
-                    extra, self.ROAM_EXTRA_SCANS), file=sys.__stdout__,
-                    flush=True)
-
-            # Blocks without dispatching events, like the call to Roam()
-            time.sleep(self.ROAM_EXTRA_SCAN_DELAY)
+            action = 'rescanning' if rescan else 'calling it again'
+            self._wait_for_extra_scan('roam', address, extra,
+                                      '%s, %s' % (missed, action))
 
             if rescan:
                 rescans += 1
