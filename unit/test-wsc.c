@@ -2430,7 +2430,15 @@ static void test_ap_sta_hs_event_sta(struct handshake_state *hs,
 	va_end(args);
 }
 
-static void wsc_r_test_pbc_handshake(const void *data)
+enum wsc_r_peer {
+	WSC_R_PEER_KNOWN,
+	WSC_R_PEER_NO_PROBE,
+	WSC_R_PEER_WRONG_MAC,
+	WSC_R_PEER_WRONG_UUID,
+};
+
+static void wsc_r_run_pbc_handshake(const struct wsc_credential *expected_creds,
+					enum wsc_r_peer peer)
 {
 	static const unsigned char ap_rsne[] = {
 		0x30, 0x12, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
@@ -2457,15 +2465,14 @@ static void wsc_r_test_pbc_handshake(const void *data)
 		.ap_address = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 },
 		.sta_address = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x08 },
 	};
-	const struct wsc_credential *expected_creds = data;
 	struct wsc_r_test_success_data wsc_data = {
 		.s = &s,
 		.expected_creds = *expected_creds,
 	};
 	uint8_t uuid_e[16];
 	char ssid_str[33];
-
-	wsc_uuid_from_addr(s.sta_address, uuid_e);
+	bool expect_cred = peer == WSC_R_PEER_KNOWN ||
+				peer == WSC_R_PEER_NO_PROBE;
 
 	memcpy(wsc_data.expected_creds.addr, s.sta_address, 6);
 	memset(wsc_data.expected_creds.ssid + expected_creds->ssid_len, 0,
@@ -2481,8 +2488,19 @@ static void wsc_r_test_pbc_handshake(const void *data)
 	l_settings_load_from_data(ap_8021x_settings, ap_8021x_str,
 					strlen(ap_8021x_str));
 	l_settings_set_string(ap_8021x_settings, "WSC", "EnrolleeMAC",
+				peer == WSC_R_PEER_WRONG_MAC ?
+				"02:03:04:05:06:09" :
 				util_address_to_string(s.sta_address));
-	l_settings_set_bytes(ap_8021x_settings, "WSC", "UUID-E", uuid_e, 16);
+
+	if (peer == WSC_R_PEER_KNOWN || peer == WSC_R_PEER_WRONG_UUID) {
+		wsc_uuid_from_addr(s.sta_address, uuid_e);
+
+		if (peer == WSC_R_PEER_WRONG_UUID)
+			uuid_e[0] ^= 1;
+
+		l_settings_set_bytes(ap_8021x_settings, "WSC", "UUID-E",
+					uuid_e, sizeof(uuid_e));
+	}
 
 	if (expected_creds->auth_type == WSC_AUTHENTICATION_TYPE_WPA2_PERSONAL) {
 		l_settings_set_string(ap_8021x_settings, "WSC",
@@ -2543,8 +2561,15 @@ static void wsc_r_test_pbc_handshake(const void *data)
 	l_settings_free(ap_8021x_settings);
 	l_settings_free(sta_8021x_settings);
 
-	assert(wsc_data.sta_eap_failed && wsc_data.credentials_obtained);
-	assert(wsc_data.ap_eap_failed && wsc_data.credentials_sent);
+	assert(wsc_data.ap_eap_failed && wsc_data.sta_eap_failed);
+
+	assert(wsc_data.credentials_sent == expect_cred);
+	assert(wsc_data.credentials_obtained == expect_cred);
+}
+
+static void wsc_r_test_pbc_handshake(const void *data)
+{
+	wsc_r_run_pbc_handshake(data, WSC_R_PEER_KNOWN);
 }
 
 struct wsc_credential wsc_r_test_wpa2_cred_passphrase = {
@@ -2573,6 +2598,12 @@ struct wsc_credential wsc_r_test_open_cred = {
 	.network_key_len = 0,
 	.encryption_type = WSC_ENCRYPTION_TYPE_NONE,
 };
+
+static void wsc_r_test_enrollee(const void *data)
+{
+	wsc_r_run_pbc_handshake(&wsc_r_test_wpa2_cred_psk,
+				L_PTR_TO_UINT(data));
+}
 
 static bool getrandom_precheck(const void *data)
 {
@@ -2712,6 +2743,15 @@ int main(int argc, char *argv[])
 	add_aes_cbc_test("/wsc-r/handshake/PBC Handshake Open test",
 					wsc_r_test_pbc_handshake,
 					&wsc_r_test_open_cred);
+	add_aes_cbc_test("/wsc-r/handshake/learn UUID-E from M1",
+				wsc_r_test_enrollee,
+				L_UINT_TO_PTR(WSC_R_PEER_NO_PROBE));
+	add_aes_cbc_test("/wsc-r/handshake/wrong MAC without a probe",
+				wsc_r_test_enrollee,
+				L_UINT_TO_PTR(WSC_R_PEER_WRONG_MAC));
+	add_aes_cbc_test("/wsc-r/handshake/wrong UUID-E",
+				wsc_r_test_enrollee,
+				L_UINT_TO_PTR(WSC_R_PEER_WRONG_UUID));
 
 	return l_test_run();
 }
