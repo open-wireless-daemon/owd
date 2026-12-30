@@ -1,5 +1,6 @@
 { owdSrc, ellSrc, system ? builtins.currentSystem, cc ? "gcc",
-  libc ? "glibc", sanitizers ? false, series ? "7.3", suite ? "unit" }:
+  libc ? "glibc", sanitizers ? false, series ? "7.3", suite ? "unit",
+  medium ? "softmac" }:
 let
   nixpkgs = builtins.fetchTarball
     (builtins.fromJSON (builtins.readFile ./nixpkgs.json));
@@ -10,9 +11,12 @@ let
   };
   kernels = import ./kernels.nix { inherit pkgs series; };
   integration = suite == "integration";
+  fullmac = medium == "fullmac";
   # The 6.6.97 backport of 32d0b58079ed broke channel switching.
   # Recheck this workaround when moving off the affected kernel pin.
-  fixChannelSwitch = integration && kernels.kernel.version == "6.6.164";
+  fixChannelSwitch = integration && !fullmac
+    && kernels.kernel.version == "6.6.164";
+  radios = if fullmac then "vwifi" else "mac80211_hwsim";
   suiteTimeout = 2 * 60 * 60;
   python = if !integration then pkgs.python312 else
     pkgs.python312.withPackages (p: with p; [
@@ -49,6 +53,7 @@ let
     export CI_PYTHON=${python}/bin/python3
     export CI_INTEGRATION_RUNNER=${./integration.py}
     export CI_SUITE_TIMEOUT=${toString suiteTimeout}
+    export CI_MEDIUM=${medium}
     ${lib.optionalString sanitizers ''
       export ASAN_SYMBOLIZER_PATH=${pkgs.llvmPackages_18.llvm}/bin/llvm-symbolizer
       export UBSAN_OPTIONS=external_symbolizer_path=$ASAN_SYMBOLIZER_PATH
@@ -63,20 +68,28 @@ let
       ${packages.ell.tests} ${packages.owd.tests}
   '';
   test = pkgs.testers.runNixOSTest {
-    name = "owd-ell-${suite}-${series}-${cc}-${libc}"
+    name = "owd-ell-${suite}"
+      + lib.optionalString integration "-${medium}"
+      + "-${series}-${cc}-${libc}"
       + lib.optionalString sanitizers "-sanitizers";
     # Leave time for boot and copying logs even if the tests time out.
     globalTimeout = suiteTimeout + 30 * 60;
     nodes.machine = { ... }: {
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
       boot.extraModulePackages = lib.optional fixChannelSwitch
-        (import ./mac80211.nix { inherit pkgs; inherit (kernels) kernel; });
+        (import ./mac80211.nix { inherit pkgs; inherit (kernels) kernel; })
+        ++ lib.optional fullmac
+        (import ./vwifi.nix { inherit pkgs; inherit (kernels) kernel; });
       boot.kernelParams = lib.optional integration "rcupdate.rcu_expedited=1";
       boot.kernelModules = [
         "af_alg" "algif_hash" "algif_skcipher" "algif_aead"
         "pkcs8_key_parser"
-      ] ++ lib.optionals integration [ "mac80211_hwsim" "veth" ];
-      boot.extraModprobeConfig = "options mac80211_hwsim radios=0";
+      ] ++ lib.optionals integration [ radios "veth" ];
+      # Tests create the radios they need.
+      boot.extraModprobeConfig = ''
+        options mac80211_hwsim radios=0
+        options vwifi station=0
+      '';
       hardware.firmware = lib.optional integration pkgs.wireless-regdb;
       networking.useDHCP = false;
       networking.firewall.enable = false;
@@ -122,6 +135,8 @@ in
 assert builtins.elem cc [ "gcc" "clang" ];
 assert builtins.elem libc [ "glibc" "musl" ];
 assert builtins.elem suite [ "unit" "integration" ];
+assert builtins.elem medium [ "softmac" "fullmac" ];
+assert !fullmac || integration;
 assert !sanitizers || (cc == "clang" && libc == "glibc");
 {
   inherit (packages) ell owd;
@@ -134,7 +149,7 @@ assert !sanitizers || (cc == "clang" && libc == "glibc");
   in assert kernel.outPath == kernels.kernel.outPath;
     lib.unique (map toString ([
       kernel (kernel.modules or kernel.out) kernel.configfile
-    ] ++ lib.optional fixChannelSwitch kernel.dev
+    ] ++ lib.optional (fixChannelSwitch || fullmac) kernel.dev
       ++ lib.concatMap (stdenv: [ stdenv.cc stdenv ]) toolchains));
   driver = test.driver;
 }

@@ -126,6 +126,7 @@ jobs:
       CI_SANITIZERS: ${{ matrix.sanitizers }}
       CI_SERIES: ${{ matrix.series }}
       CI_SUITE: ${{ matrix.suite }}
+      CI_MEDIUM: ${{ matrix.medium }}
     steps:
       - name: Check out OWD
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
