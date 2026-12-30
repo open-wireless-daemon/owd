@@ -61,13 +61,14 @@ class Test(unittest.TestCase):
         rule.destination = medium.get_radio('rad0').addresses[0]
         rule.prefix = '00'  # Association Request
         rule.delay = 500
+        rule.match_times = 1
         rule.enabled = True
 
         ordered_network.network_object.connect(wait=False)
 
-        device.wait_for_event("authenticating")
-
-        # Trigger a deauth just after authenticating
+        # FullMAC handles authentication without a separate MLME event.
+        # Deauthenticate once the medium has held the Association Request.
+        wd.wait_for_object_condition(rule, 'obj.match_times == 0', 3)
         hostapd.deauthenticate(device.address)
 
         device.wait_for_event("disconnected")
