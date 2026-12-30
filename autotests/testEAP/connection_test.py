@@ -58,6 +58,10 @@ class Test(unittest.TestCase):
             wd.unregister_psk_agent(psk_agent)
 
         device.disconnect()
+        # hostapd sends AP-STA-DISCONNECTED before it frees the station.
+        # The control query waits for the deauth handler to finish.
+        self.hostapd.wait_for_event('AP-STA-DISCONNECTED %s' % device.address)
+        self.assertFalse(self.hostapd.list_sta())
 
         condition = 'not obj.connected'
         wd.wait_for_object_condition(ordered_network.network_object, condition)
