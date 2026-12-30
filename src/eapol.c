@@ -2841,6 +2841,15 @@ bool eapol_start(struct eapol_sm *sm)
 {
 	l_debug("");
 
+	/*
+	 * A supplicant only restarts for a new authenticator whose replay
+	 * counter starts over.  An authenticator keeps its counter on rekey.
+	 */
+	if (!sm->handshake->authenticator) {
+		sm->have_replay = false;
+		sm->replay_counter = 0;
+	}
+
 	if (sm->handshake->settings_8021x) {
 		_auto_(l_free) char *network_id = NULL;
 
