@@ -2318,7 +2318,9 @@ static void netdev_set_pmk_cb(struct l_genl_msg *msg, void *user_data)
 	if (handshake_event(netdev->handshake, HANDSHAKE_EVENT_SETTING_KEYS))
 		return;
 
-	netdev_connect_ok(netdev);
+	/* Reauthentication also installs a PMK on an established link. */
+	if (!netdev->operational)
+		netdev_connect_ok(netdev);
 }
 
 static void netdev_set_pmk(struct handshake_state *hs, const uint8_t *pmk,
