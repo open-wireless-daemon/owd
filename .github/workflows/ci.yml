@@ -192,7 +192,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: logs-${{ matrix.id }}-attempt-${{ github.run_attempt }}
-          retention-days: 14
           include-hidden-files: true
           if-no-files-found: error
           path: .ci-logs/
