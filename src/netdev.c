@@ -892,6 +892,11 @@ static void netdev_connect_free(struct netdev *netdev)
 		netdev->group_handshake_timeout = NULL;
 	}
 
+	if (netdev->fw_roam_bss) {
+		scan_bss_free(netdev->fw_roam_bss);
+		netdev->fw_roam_bss = NULL;
+	}
+
 	netdev->associated = false;
 	netdev->operational = false;
 	netdev->connected = false;
