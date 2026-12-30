@@ -423,7 +423,10 @@ static void wsc_enrollee_disconnect_cb(struct netdev *netdev, bool result,
 {
 	struct wsc_enrollee *wsce = user_data;
 
-	wsce->done_cb(-ECANCELED, NULL, 0, wsce->done_data);
+	/* A cancel without a deferred callback has already reported it */
+	if (wsce->done_cb)
+		wsce->done_cb(-ECANCELED, NULL, 0, wsce->done_data);
+
 	wsc_enrollee_free(wsce);
 }
 
