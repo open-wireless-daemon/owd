@@ -114,7 +114,6 @@ int __eap_check_settings(struct l_settings *settings, struct l_queue *secrets,
 void __eap_handle_request(struct eap_state *eap, uint16_t id,
 						const uint8_t *pkt, size_t len);
 
-void eap_discard_success_and_failure(struct eap_state *eap, bool discard);
 
 void eap_set_data(struct eap_state *eap, void *data);
 void *eap_get_data(struct eap_state *eap);

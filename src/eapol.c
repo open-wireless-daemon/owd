@@ -2743,6 +2743,14 @@ static void eapol_rx_packet(uint16_t proto, const uint8_t *from,
 
 			eap_set_key_material_func(sm->eap,
 							eapol_eap_results_cb);
+
+			/*
+			 * The connection does not depend on EAP, so an
+			 * EAP-Failure or EAP-Success means nothing.  The
+			 * frame may be forged: without the control port we
+			 * cannot tell whether it arrived unencrypted.
+			 */
+			eap_discard_success_and_failure(sm->eap, true);
 		}
 
 		sm->eap_exchanged = true;
