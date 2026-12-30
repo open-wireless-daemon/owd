@@ -4366,12 +4366,7 @@ int netdev_disconnect(struct netdev *netdev,
 	if (netdev->disconnect_cmd_id)
 		return -EINPROGRESS;
 
-	/* Only perform this if we haven't successfully fully associated yet */
-	if (!netdev->operational) {
-		/* FT reassociation runs without a netdev connect work item. */
-		if (!netdev->work.id && !netdev->in_ft)
-			return -ENOTCONN;
-
+	if (!netdev->operational && (netdev->work.id || netdev->in_ft)) {
 		if (netdev->connect_cmd_id) {
 			l_genl_family_cancel(nl80211, netdev->connect_cmd_id);
 			netdev->connect_cmd_id = 0;
@@ -4392,9 +4387,14 @@ int netdev_disconnect(struct netdev *netdev,
 
 		netdev_connect_failed(netdev, NETDEV_RESULT_ABORTED,
 					MMPDU_REASON_CODE_UNSPECIFIED);
-	} else {
+	} else if (netdev->connected) {
+		/*
+		 * A firmware roam clears operational, but the driver is
+		 * already associated with the new BSS.
+		 */
 		netdev_connect_free(netdev);
-	}
+	} else
+		return -ENOTCONN;
 
 	if (send_disconnect) {
 		if (deauth)
