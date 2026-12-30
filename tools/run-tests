@@ -39,11 +39,13 @@ def dbg(*s, **kwargs):
 	'''
 	print(*s, **kwargs, file=sys.__stdout__)
 
-def write_results(args, results):
+def write_results(args, results, not_applicable):
 	with open(args.result, 'w') as f:
 		if args.result_format == 'json':
 			modules = [r.report() for r in results.values()]
-			json.dump(dict(version=1, modules=modules), f, indent=2)
+			json.dump(dict(version=1, modules=modules,
+					not_applicable=not_applicable),
+					f, indent=2)
 			f.write('\n')
 			return
 
@@ -147,6 +149,83 @@ class VirtualRadio(Radio):
 		ret += '\tPath: %s' % self._radio.path
 
 		ret += '\n'
+
+		return ret
+
+class VwifiRadio(Radio):
+	'''
+		A FullMAC radio of the vwifi simulator. vwifi creates the radio
+		in the network namespace of the caller and only lets it reach
+		radios created from the same namespace.
+
+		A radio comes with one interface, which is renamed when hostapd
+		or wpa_supplicant claims it. vwifi removes the radios of a
+		namespace when it goes away.
+	'''
+
+	def __init__(self, name, phy, default_ns, index, cfg, features):
+		self.options = {}
+		used_by = 'iwd'
+
+		if cfg:
+			used_by = cfg.get('reserve', 'iwd')
+			for key in ('iftype_disable', 'cipher_disable'):
+				if cfg.get(key, None):
+					self.options[key] = cfg.get(key)
+
+		if features:
+			self.options['features'] = ','.join(features)
+
+		# hwsim tells its radios apart by address, and tests name
+		# radios by address in their rules. Keep each one distinct
+		# from those of the modules which run in parallel.
+		pid = os.getpid()
+		self.addresses = ['02:%02x:%02x:%02x:00:%02x' % (
+				(pid >> 16) & 0xff, (pid >> 8) & 0xff,
+				pid & 0xff, index)]
+
+		command = 'add %s %s' % (phy, self.addresses[0])
+		for key, value in self.options.items():
+			command += ' %s=%s' % (key, value.replace(' ', ''))
+
+		config.vwifi.control(command)
+
+		interfaces = []
+		for ifname in os.listdir('/sys/class/net'):
+			try:
+				with open('/sys/class/net/%s/phy80211/name' %
+								ifname) as f:
+					if f.read().strip() == phy:
+						interfaces.append(ifname)
+			except OSError:
+				pass
+
+		if len(interfaces) != 1:
+			raise Exception("Expected one interface on %s, found %s"
+						% (phy, interfaces))
+
+		self.default_ifname = interfaces[0]
+		super().__init__(name, default_ns, used_by, phy)
+
+	def create_interface(self, config, use):
+		global intf_id
+
+		ifname = 'wln%s' % intf_id
+
+		intf_id += 1
+
+		Process(['ip', 'link', 'set', 'dev', self.default_ifname,
+				'name', ifname], namespace=self.ns.name, check=True)
+
+		self.interface = Interface(ifname, config, self.ns)
+		self.use = use
+		return self.interface
+
+	def __str__(self):
+		ret = super().__str__()
+
+		for key, value in self.options.items():
+			ret += '\t%s: %s\n' % (key, value)
 
 		return ret
 
@@ -271,6 +350,9 @@ class TestContext(Namespace):
 		self.wpas_interfaces = None
 		self.radios = []
 		self.results = {}
+		# Modules with no test for the medium of this run
+		self.not_applicable = []
+		self.fullmac_features = {}
 		self.namespaces = []
 		self._last_mem_available = 0
 		self._mem_chart = BarChart()
@@ -296,14 +378,22 @@ class TestContext(Namespace):
 	def create_radios(self):
 		setup = self.hw_config['SETUP']
 		nradios = int(setup['num_radios'])
-		args = ['hwsim']
+		fullmac = self.args.medium == 'fullmac'
 
-		if setup.get('hwsim_medium', 'no') in ['no', '0', 'false']:
-			# register hwsim as medium
-			args.extend(['--no-register'])
+		if fullmac:
+			# The worker's own sysfs mount has no debugfs under it
+			if not os.path.exists(config.vwifi.CONTROL):
+				Process(['mount', '-t', 'debugfs', 'none',
+						'/sys/kernel/debug'], check=True)
+		else:
+			args = ['hwsim']
 
-		proc = self.start_service(args)
-		proc.wait_for_service(self, 'net.connman.hwsim', 20)
+			if setup.get('hwsim_medium', 'no') in ['no', '0', 'false']:
+				# register hwsim as medium
+				args.extend(['--no-register'])
+
+			proc = self.start_service(args)
+			proc.wait_for_service(self, 'net.connman.hwsim', 20)
 
 		# Wiphy names are global across network namespaces. Keep the
 		# hw.conf names local to the module and include the worker PID
@@ -317,7 +407,19 @@ class TestContext(Namespace):
 			if name in self.hw_config:
 				cfg = self.hw_config[name]
 
-			self.radios.append(VirtualRadio(name, phy, self, cfg))
+			if fullmac:
+				radio = VwifiRadio(name, phy, self, i, cfg,
+					self.fullmac_features.get(name, None))
+			else:
+				radio = VirtualRadio(name, phy, self, cfg)
+
+			self.radios.append(radio)
+
+		unknown = set(self.fullmac_features) - \
+					set(radio.name for radio in self.radios)
+		if unknown:
+			raise Exception("FULLMAC_FEATURES names radios which "
+				"hw.conf does not have: %s" % sorted(unknown))
 
 	def get_radio(self, name):
 		for ns in [self] + self.namespaces:
@@ -638,24 +740,36 @@ class TestResult(ReportingResult):
 		self.cleanup.close()
 		super().stopTest(test)
 
-def test_ids(suite):
+def flatten_tests(suite):
 	for test in suite:
 		if isinstance(test, unittest.TestSuite):
-			yield from test_ids(test)
+			yield from flatten_tests(test)
 		else:
-			yield test.id()
+			yield test
 
-def start_test(name, methods):
+def test_ids(suite):
+	return (test.id() for test in flatten_tests(suite))
+
+def load_tests(name, methods):
 	sys.path.insert(1, os.getcwd())
-	runner = unittest.TextTestRunner(stream=sys.__stdout__, verbosity=2,
-						resultclass=TestResult)
 	module = importlib.import_module(name)
 	loader = unittest.TestLoader()
 	loader.suiteClass = TestSuite
 	if methods:
 		loader.testNamePatterns = list(methods.values())
 
-	suite = loader.loadTestsFromModule(module)
+	found = loader.loadTestsFromModule(module)
+	suite = config.medium.applicable_tests(found)
+	left_out = found.countTestCases() - suite.countTestCases()
+	if left_out:
+		dbg("%s/%s: %u tests do not apply to %s radios" % (
+			config.ctx.suite, name, left_out, config.ctx.args.medium))
+
+	return module, suite, bool(left_out)
+
+def start_test(suite):
+	runner = unittest.TextTestRunner(stream=sys.__stdout__, verbosity=2,
+						resultclass=TestResult)
 	names = [config.ctx.suite + '/' + test for test in test_ids(suite)]
 	config.ctx.emit('discover', names)
 	runner.run(suite)
@@ -676,9 +790,11 @@ def select_tests(files, selectors):
 
 	return tests
 
-def pre_test(ctx, test):
+def pre_test(ctx, test, module, methods):
 	'''
 		Copy test files, start processes, and any other pre test work.
+		Returns the tests to run, or None if the module has no test for
+		the medium of this run.
 	'''
 	os.chdir(test)
 
@@ -710,6 +826,15 @@ def pre_test(ctx, test):
 	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
 	ctx.start_haveged()
 	ctx.start_dbus_monitor()
+
+	# Some test utilities need the bus when they are imported. Which
+	# tests apply decides whether to create radios, and with what.
+	loaded, suite, left_out = load_tests(module, methods)
+	if left_out and not suite.countTestCases():
+		return None
+
+	ctx.fullmac_features = config.medium.features(loaded)
+
 	ctx.start_radios()
 	ctx.create_namespaces()
 	ctx.start_hostapd()
@@ -721,7 +846,18 @@ def pre_test(ctx, test):
 
 	print(ctx)
 
+	return suite
+
 def post_test(ctx):
+	if ctx.args.medium == 'fullmac':
+		for ns in [ctx] + ctx.namespaces:
+			for radio in ns.radios:
+				try:
+					config.vwifi.control('del ' + radio.phy)
+				except OSError as e:
+					dbg("Could not remove %s: %s" %
+							(radio.phy, e))
+
 	if ctx.args.hw:
 		for ns in [ctx] + ctx.namespaces:
 			for radio in ns.radios:
@@ -776,11 +912,16 @@ def run_unit(ctx, name, executable):
 
 def run_autotest(ctx, test, module, methods):
 	config.hwsim = importlib.import_module('hwsim')
+	config.vwifi = importlib.import_module('vwifi')
+	config.medium = importlib.import_module('medium')
 	config.hostapd = importlib.import_module('hostapd')
 	try:
 		with process_scope('fixtures'):
-			pre_test(ctx, test)
-			start_test(module, methods)
+			suite = pre_test(ctx, test, module, methods)
+			if suite:
+				start_test(suite)
+			else:
+				ctx.emit('not_applicable')
 	finally:
 		post_test(ctx)
 
@@ -1058,7 +1199,10 @@ def run_auto_tests(ctx, args):
 			if any(fnmatchcase(t, pattern) for t in result.tests):
 				unmatched.discard(selector)
 		if result.complete and not result.tests and not result.fixtures:
-			if selectors:
+			if result.not_applicable:
+				del ctx.results[name]
+				ctx.not_applicable.append(name)
+			elif selectors:
 				del ctx.results[name]
 			else:
 				invalid(name, name + ": no tests")
@@ -1096,7 +1240,7 @@ def run_tests(args):
 		finally:
 			# Publish the report before waiting for the console.
 			if args.result:
-				write_results(args, ctx.results)
+				write_results(args, ctx.results, ctx.not_applicable)
 			ctx.report(result_table(ctx.results))
 
 	return bool(ctx.results) and all(r.successful() for r in ctx.results.values())

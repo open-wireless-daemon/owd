@@ -105,7 +105,11 @@ def check_report(path, expected, kernel):
             return ['Unsupported integration report']
         if not isinstance(modules, list):
             return ['Unsupported integration report']
-        if not expected or sorted(m['name'] for m in modules) != sorted(expected):
+        # Modules without a test for this kind of radio are not run
+        skipped = report.get('not_applicable', [])
+        if (not expected or not modules or
+                sorted([m['name'] for m in modules] + skipped) !=
+                sorted(expected)):
             errors.append('Missing, unexpected or duplicate integration modules')
 
         for module in modules:
@@ -216,6 +220,9 @@ def main():
                    '--log', str(logs / 'processes'),
                    '--result-format', 'json',
                    '--result', str(logs / 'results.json')]
+        # ELL runs this file against OWD too, on the default medium.
+        if os.environ.get('CI_MEDIUM'):
+            command += ['--medium', os.environ['CI_MEDIUM']]
         if run(command, logs / 'console.log', cwd=tree, deadline=deadline,
                terminal=True):
             errors.append('Integration runner failed')

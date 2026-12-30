@@ -68,6 +68,159 @@ class Autotest(unittest.TestCase):
         self.assertEqual(skip['details'], ['missing capability'])
         self.assertEqual(len(bad['details']), 2)
 
+    def test_medium_marks(self):
+        sys.path.insert(0, str(TOOLS.parent / 'autotests/util'))
+        self.addCleanup(sys.path.pop, 0)
+        import config
+        import medium
+
+        class Example(unittest.TestCase):
+            def test_both(self):
+                pass
+
+            @medium.softmac_only('injects frames')
+            def test_softmac(self):
+                pass
+
+            @medium.fullmac_only('firmware roams')
+            def test_fullmac(self):
+                pass
+
+        @medium.softmac_only('needs Authenticate')
+        class Softmac(unittest.TestCase):
+            def test_one(self):
+                pass
+
+        load = unittest.defaultTestLoader.loadTestsFromTestCase
+        tests = list(load(Example)) + list(load(Softmac))
+        self.addCleanup(setattr, config, 'ctx', config.ctx)
+        for kind, expected in [
+                ('softmac', ['test_both', 'test_softmac', 'test_one']),
+                ('fullmac', ['test_both', 'test_fullmac'])]:
+            config.ctx = RunnerNamespace(args=RunnerNamespace(medium=kind))
+            self.assertCountEqual([t._testMethodName for t in tests
+                                   if medium.applies(t)], expected)
+
+        # A test excluded from both media would be lost without notice
+        class Base(unittest.TestCase):
+            pass
+
+        Base = medium.softmac_only('uses hwsim')(Base)
+
+        class Inherited(Base):
+            @medium.fullmac_only('firmware roams')
+            def test_lost(self):
+                pass
+
+        @medium.fullmac_only('firmware roams')
+        class Direct(unittest.TestCase):
+            @medium.softmac_only('injects frames')
+            def test_lost(self):
+                pass
+
+            @medium.fullmac_only('agrees with the class')
+            def test_kept(self):
+                pass
+
+        kept, = [t for t in load(Direct) if t._testMethodName == 'test_kept']
+        self.assertIsNone(medium.unreachable(kept))
+        for kind in ('softmac', 'fullmac'):
+            config.ctx = RunnerNamespace(args=RunnerNamespace(medium=kind))
+            for cls in (Inherited, Direct):
+                lost, = [t for t in load(cls)
+                         if t._testMethodName == 'test_lost']
+                # It applies to both media, so that it can fail on both
+                self.assertTrue(medium.applies(lost))
+                self.assertRegex(medium.unreachable(lost),
+                                 'unreachable.*(softmac|fullmac) only')
+            self.assertEqual(medium.applies(kept), kind == 'fullmac')
+
+        # A mark must not hide an earlier one, wherever the two are made
+        class Marked(Base):
+            @medium.softmac_only('agrees with the base class')
+            def test_agrees(self):
+                pass
+
+            def test_inherits(self):
+                pass
+
+        @medium.fullmac_only('firmware roams')
+        class Subclass(Base):
+            def test_inherited(self):
+                pass
+
+        class Stacked(unittest.TestCase):
+            @medium.softmac_only('injects frames')
+            @medium.fullmac_only('firmware roams')
+            def test_both_marks(self):
+                pass
+
+            @medium.softmac_only('injects frames')
+            @medium.softmac_only('needs Authenticate')
+            def test_same_marks(self):
+                pass
+
+        self.assertEqual(vars(Base)['_medium_only'], (('softmac', 'uses hwsim'),))
+        outcomes = {}
+        for kind in ('softmac', 'fullmac'):
+            config.ctx = RunnerNamespace(args=RunnerNamespace(medium=kind))
+            for cls in (Marked, Subclass, Stacked):
+                suite = medium.applicable_tests(load(cls))
+                names = [t._testMethodName for t in suite]
+                result = unittest.TestResult()
+                suite.run(result)
+                self.assertEqual(result.errors, [])
+                failed = [t._testMethodName for t, _ in result.failures]
+                for name in names:
+                    outcomes.setdefault(name, []).append(
+                            'unreachable' if name in failed else 'run')
+                for _, text in result.failures:
+                    self.assertRegex(text, r'softmac only \(.*\) and '
+                                           r'fullmac only \(.*\)|fullmac only '
+                                           r'\(.*\) and softmac only \(.*\)')
+
+        self.assertEqual(outcomes, {
+            'test_agrees': ['run'], 'test_inherits': ['run'],
+            'test_same_marks': ['run'],
+            'test_inherited': ['unreachable'] * 2,
+            'test_both_marks': ['unreachable'] * 2 })
+
+        with self.assertRaises(TypeError):
+            medium.softmac_only('')
+        with self.assertRaises(TypeError):
+            medium.softmac_only(Example)
+
+    def test_fullmac_features(self):
+        sys.path.insert(0, str(TOOLS.parent / 'autotests/util'))
+        self.addCleanup(sys.path.pop, 0)
+        import medium
+        from types import SimpleNamespace as Module
+
+        self.assertEqual(medium.features(Module()), {})
+        wanted = dict(rad0='ap_mlme', rad1=('fw_roam', '1x_offload'),
+                      rad2=['y'])
+        self.assertEqual(medium.features(Module(FULLMAC_FEATURES=wanted)),
+                         dict(rad0=('ap_mlme',), rad1=('fw_roam', '1x_offload'),
+                              rad2=('y',)))
+        # Two names in one string would be two features to the driver
+        # and one to the runner
+        for bad in ('fw_roam', ['rad0'], {'rad0': ()}, {'rad0': ''},
+                    {'rad0': (1,)}, {0: 'fw_roam'},
+                    {'rad0': 'fw_roam,sae_offload'}, {'rad0': 'fw_roam '},
+                    {'rad0': ('fw_roam', 'sae offload')}):
+            with self.subTest(bad=bad), self.assertRaises(TypeError):
+                medium.features(Module(FULLMAC_FEATURES=bad))
+
+    def test_not_applicable_module(self):
+        module = ModuleResult('testExample/example_test')
+        with tempfile.TemporaryFile('w+') as records:
+            for event in ('not_applicable', 'done'):
+                print('["%s", null]' % event, file=records)
+            records.seek(0)
+            module.read(records, 2)
+        self.assertTrue(module.not_applicable and module.complete)
+        self.assertFalse(module.tests or module.fixtures)
+
     def test_fixture_error(self):
         class Example(unittest.TestCase):
             def test_ok(self):

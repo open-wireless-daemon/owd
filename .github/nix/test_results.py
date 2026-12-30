@@ -97,6 +97,27 @@ class Results(unittest.TestCase):
         self.assertEqual(self.integration(self.module(), console='| changed |'),
                          [])
 
+    def test_not_applicable_modules(self):
+        names = ['testA/one', 'testB/one']
+        report = self.path / 'results.json'
+
+        def check(**data):
+            report.write_text(json.dumps({'version': 1, **data}))
+            return runner.check_report(report, names, '6.12.1')
+
+        mod = self.module()
+        self.assertEqual(check(modules=[mod], not_applicable=['testB/one']),
+                         [])
+        # A module may not be dropped without saying so, counted twice,
+        # or made up. A run which applies to nothing proves nothing.
+        self.assertTrue(check(modules=[mod]))
+        self.assertTrue(check(modules=[mod], not_applicable=[]))
+        self.assertTrue(check(modules=[mod, self.module('testB/one')],
+                              not_applicable=['testB/one']))
+        self.assertTrue(check(modules=[mod],
+                              not_applicable=['testB/one', 'testC/one']))
+        self.assertTrue(check(modules=[], not_applicable=names))
+
     def test_missing_or_invalid_results(self):
         (self.path / 'console.log').write_text('| testA/one | 1 | 0 | 0 | 1 |')
         for text in (None, '', '{', 'null', '{}', '[1]', '{"version":2}',

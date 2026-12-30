@@ -194,6 +194,11 @@ class RunnerCoreArgParse(ArgumentParser):
 				const=True,
 				action='store',
 				help='Use physical adapters for tests (passthrough)')
+		self.add_argument('--medium', choices=('softmac', 'fullmac'),
+				default='softmac',
+				help='Kind of simulated radio to run the '
+				'autotests on: mac80211_hwsim (softmac) or '
+				'vwifi (fullmac)')
 
 		# Hidden options only meant to be passed to the kernel
 		self.add_argument('--testhome', help=SUPPRESS)

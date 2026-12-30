@@ -97,6 +97,7 @@ class ModuleResult:
 		self.fixtures = []
 		self.duration = 0
 		self.complete = False
+		self.not_applicable = False
 
 	def read(self, records, count, reason=None, status='error'):
 		current = None
@@ -116,6 +117,8 @@ class ModuleResult:
 				self.fixtures.append(data)
 			elif event == 'abort':
 				reason = data
+			elif event == 'not_applicable':
+				self.not_applicable = True
 			elif event == 'done':
 				self.complete = True
 			else:
