@@ -11,6 +11,7 @@ from iwd import NetworkType
 from hostapd import HostapdCLI
 import testutil
 from config import ctx
+from medium import softmac_only
 
 class Test(unittest.TestCase):
     def connect(self, wd, device, hapd):
@@ -68,6 +69,7 @@ class Test(unittest.TestCase):
 
         self.roam(wd, device, self.bss_hostapd[1], self.bss_hostapd[2])
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_success(self):
         wd = IWD(True)
 
@@ -83,6 +85,7 @@ class Test(unittest.TestCase):
 
         self.validate_connection(wd, True)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_pmksa(self):
         wd = IWD(True)
 
@@ -108,6 +111,7 @@ class Test(unittest.TestCase):
 
         self.validate_connection(wd, True, check_used_pmksa=True)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_with_pmksa(self):
         wd = IWD(True)
 

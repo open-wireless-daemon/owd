@@ -9,10 +9,11 @@ from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
 from iwd import DeviceState
-from medium import Medium
+from medium import Medium, softmac_only
 from hostapd import HostapdCLI
 import testutil
 
+@softmac_only('Fast Transition needs the Authenticate command')
 class Test(unittest.TestCase):
     def test_roam_before_netconfig(self):
         wd = IWD(True)

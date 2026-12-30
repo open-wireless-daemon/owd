@@ -9,9 +9,11 @@ import iwd
 from iwd import IWD
 from iwd import NetworkType
 from hostapd import HostapdCLI
+from medium import softmac_only
 import testutil
 
 class Test(unittest.TestCase):
+    @softmac_only('FILS needs the Authenticate command')
     def test_connection_success(self):
         hapd = HostapdCLI(config='ssidFILS-256.conf')
 

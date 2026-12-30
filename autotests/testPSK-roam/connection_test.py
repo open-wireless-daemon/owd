@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from medium import Medium, current, SOFTMAC
+from medium import Medium, softmac_only, current, SOFTMAC
 from hostapd import HostapdCLI
 import testutil
 
@@ -103,9 +103,11 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.disconnected'
         wd.wait_for_object_condition(device, condition)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_psk(self):
         self.validate_connection(self.wd, ft=True)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_psk_over_ds(self):
         self.bss_hostapd[0].set_value('ft_over_ds', '1')
         self.bss_hostapd[0].reload()

@@ -11,6 +11,7 @@ from packaging import version
 from subprocess import run
 import re
 import testutil
+from medium import softmac_only
 
 #
 # The CSA handling was added in kernel 6.8, so for any earlier kernel this test
@@ -27,6 +28,7 @@ def kernel_is_newer(min_version="6.8"):
     return version.parse(match.group(1)) >= version.parse(min_version)
 
 @unittest.skipUnless(kernel_is_newer(), 'Channel switch during roam requires Linux 6.8')
+@softmac_only('Fast Transition needs the Authenticate command')
 class Test(unittest.TestCase):
     def test_channel_switch_during_roam(self):
         wd = self.wd

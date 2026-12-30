@@ -6,7 +6,7 @@ import os, sys
 sys.path.append('../util')
 from iwd import IWD
 from iwd import NetworkType, DeviceState
-from medium import Medium
+from medium import Medium, softmac_only
 from hostapd import HostapdCLI
 import testutil
 
@@ -42,6 +42,7 @@ class Test(unittest.TestCase):
         testutil.test_ifaces_disconnected(prev.ifname, device.name)
 
     # FT-over-Air failure, should stay connected
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_failure(self):
         self.rule2.enabled = True
         # Keep BSS 2 above the roam threshold once we reach it.
@@ -82,6 +83,7 @@ class Test(unittest.TestCase):
         self.wd.wait_for_object_condition(replies, 'len(obj) > 0', 5)
         self.assertEqual(replies, ['net.connman.iwd.Aborted'])
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_disconnect_during_ft(self):
         device = self.wd.list_devices(1)[0]
         self.connect(self.wd, device, self.bss_hostapd[0])
@@ -107,6 +109,7 @@ class Test(unittest.TestCase):
         self.connect(self.wd, device, self.bss_hostapd[0])
 
     # Tests that an associate even should cause a disconnect
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_assoc_timeout(self):
         self.rule2.enabled = True
         self.rule3.enabled = True
@@ -122,6 +125,7 @@ class Test(unittest.TestCase):
         self.wd.wait_for_object_condition(device, condition)
 
     # FT-over-Air failure with Invalid PMKID, should reassociate
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_fallback(self):
         self.rule_bss0.signal = -8000
         self.rule_bss0.enabled = True
@@ -160,6 +164,7 @@ class Test(unittest.TestCase):
     # FT-over-Air failure with Invalid PMKID. The ranking is such that other
     # FT candidates are available so it should FT elsewhere rather than
     # retry with reassociation
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_fallback_retry_ft(self):
         self.rule_bss0.signal = -8000
         self.rule_bss0.enabled = True
@@ -189,6 +194,7 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.disconnected'
         self.wd.wait_for_object_condition(device, condition)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_deauth_before_association(self):
         self.rule2.enabled = True
         self.rule3.enabled = True

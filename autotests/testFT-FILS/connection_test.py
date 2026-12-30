@@ -9,7 +9,9 @@ from iwd import IWD
 from iwd import NetworkType
 from hostapd import HostapdCLI
 import testutil
+from medium import softmac_only
 
+@softmac_only('FILS needs the Authenticate command')
 class Test(unittest.TestCase):
     def check_fils_assoc(self):
         event = self.bss_hostapd[0].wait_for_event(

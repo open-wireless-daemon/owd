@@ -8,7 +8,9 @@ from iwd import IWD
 from iwd import NetworkType
 from hostapd import HostapdCLI
 import testutil
+from medium import softmac_only
 
+@softmac_only('Fast Transition needs the Authenticate command')
 class Test(unittest.TestCase):
     def test_roam_success(self):
         wd = IWD(True)

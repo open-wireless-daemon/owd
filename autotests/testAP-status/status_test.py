@@ -6,8 +6,10 @@ from scapy.layers.dot11 import (AKMSuite, Dot11, Dot11AssoReq, Dot11Auth,
                                 RSNCipherSuite)
 
 from iwd import IWD
-from medium import Medium
+from medium import Medium, softmac_only
 
+@softmac_only("A FullMAC AP does not pass Authentication and Association "
+              "frames to OWD")
 class Test(unittest.TestCase):
     def test_rejection_frames(self):
         IWD.copy_to_ap('Status.ap')

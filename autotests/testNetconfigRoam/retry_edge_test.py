@@ -7,7 +7,7 @@ from scapy.all import ARP, Ether, conf, sendp
 
 from config import ctx
 from hostapd import HostapdCLI
-from medium import Medium
+from medium import Medium, softmac_only
 from iwd import IWD
 
 
@@ -57,6 +57,7 @@ class Test(unittest.TestCase):
         self.device.wait_for_event('connecting (netconfig)')
         self.device.wait_for_event('roam-scan-triggered', timeout=12)
 
+    @softmac_only('Fast Transition needs the Authenticate command')
     def test_address_loss_during_ft(self):
         self.device.wait_for_event('connected', timeout=14)
         # Hold FT authentication open. A regular retry must be able to
