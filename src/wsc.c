@@ -60,6 +60,7 @@ struct wsc_enrollee {
 	struct l_settings *eap_settings;
 	wsc_done_cb_t done_cb;
 	void *done_data;
+	int disconnect_id;
 	bool disconnecting : 1;
 };
 
@@ -430,9 +431,13 @@ static void wsc_enrollee_disconnect_cb(struct netdev *netdev, bool result,
 void wsc_enrollee_cancel(struct wsc_enrollee *wsce, bool defer_cb)
 {
 	if (defer_cb) {
+		int id;
+
 		wsce->disconnecting = true;
-		netdev_disconnect(wsce->netdev, wsc_enrollee_disconnect_cb,
-					wsce);
+		id = netdev_disconnect(wsce->netdev,
+					wsc_enrollee_disconnect_cb, wsce);
+		if (id > 0)
+			wsce->disconnect_id = id;
 	} else {
 		wsce->done_cb(-ECANCELED, NULL, 0, wsce->done_data);
 		wsce->done_cb = NULL;
@@ -446,6 +451,12 @@ void wsc_enrollee_cancel(struct wsc_enrollee *wsce, bool defer_cb)
 
 void wsc_enrollee_free(struct wsc_enrollee *wsce)
 {
+	/*
+	 * The owner may free the enrollee while a deferred cancel waits
+	 * for the disconnect.  netdev ignores the identifier otherwise.
+	 */
+	netdev_cancel(wsce->netdev, wsce->disconnect_id);
+
 	l_settings_free(wsce->eap_settings);
 	explicit_bzero(wsce->creds, sizeof(wsce->creds));
 	l_free(wsce);
