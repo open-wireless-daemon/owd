@@ -1492,6 +1492,7 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 	uint8_t op;
 	uint8_t flags;
 	uint8_t *pdu;
+	L_AUTO_FREE_VAR(uint8_t *, reassembled) = NULL;
 	size_t pdu_len;
 	size_t rx_header_offset = 0;
 
@@ -1618,8 +1619,12 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 				goto invalid_frag;
 			}
 
-			pkt = wsc->rx_pdu_buf;
+			/* A message handler may complete EAP and free wsc. */
+			reassembled = l_steal_ptr(wsc->rx_pdu_buf);
+			pkt = reassembled;
 			len = wsc->rx_pdu_buf_len;
+			wsc->rx_pdu_buf_len = 0;
+			wsc->rx_pdu_buf_offset = 0;
 		}
 
 		break;
@@ -1665,13 +1670,6 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 	case STATE_EXPECT_DONE:
 		eap_wsc_send_nack(eap, WSC_CONFIGURATION_ERROR_NO_ERROR);
 		return;
-	}
-
-	if (wsc->rx_pdu_buf) {
-		l_free(wsc->rx_pdu_buf);
-		wsc->rx_pdu_buf = NULL;
-		wsc->rx_pdu_buf_len = 0;
-		wsc->rx_pdu_buf_offset = 0;
 	}
 
 	return;
