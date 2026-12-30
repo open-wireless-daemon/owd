@@ -1,0 +1,9 @@
+[Security]
+EAP-Method=TTLS
+EAP-Identity=ttls@example.com
+EAP-TTLS-CACert=/tmp/certs/cert-ca.pem
+EAP-TTLS-Phase2-Method=Tunneled-PAP
+EAP-TTLS-Phase2-Identity=ttls-pap-phase2@example.com
+
+[Settings]
+AutoConnect=False
