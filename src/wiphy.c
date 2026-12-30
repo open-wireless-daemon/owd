@@ -249,8 +249,7 @@ static bool wiphy_can_connect_sae(struct wiphy *wiphy)
 	 *    for FEATURE_SAE (SoftMAC).
 	 *
 	 * 2. Cards which allow SAE to be offloaded to hardware. These cards
-	 *    do not support AUTH/ASSOC commands, do not advertise FEATURE_SAE,
-	 *    but advertise support for EXT_FEATURE_SAE_OFFLOAD. With these
+	 *    advertise support for EXT_FEATURE_SAE_OFFLOAD. With these
 	 *    cards the entire SAE protocol as well as the subsequent 4-way
 	 *    handshake are all done in the driver/firmware (fullMAC).
 	 *
@@ -259,6 +258,10 @@ static bool wiphy_can_connect_sae(struct wiphy *wiphy)
 	 *    CMD_EXTERNAL_AUTH which is supposed to allow userspace to
 	 *    generate Authenticate frames as it would for case (1).
 	 */
+	/* Like netdev, prefer offload when both features are present. */
+	if (wiphy_has_ext_feature(wiphy, NL80211_EXT_FEATURE_SAE_OFFLOAD))
+		return true;
+
 	if (wiphy_has_feature(wiphy, NL80211_FEATURE_SAE)) {
 		/* Case (1) */
 		if (wiphy->support_cmds_auth_assoc)
@@ -271,11 +274,6 @@ static bool wiphy_can_connect_sae(struct wiphy *wiphy)
 
 		return true;
 	}
-
-	/* Case (2) */
-	if (wiphy_has_ext_feature(wiphy,
-				NL80211_EXT_FEATURE_SAE_OFFLOAD))
-		return true;
 
 	return false;
 }
