@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from medium import Medium, softmac_only, current, SOFTMAC
+from medium import Medium, fullmac_only, softmac_only, current, SOFTMAC
 from hostapd import HostapdCLI
 import testutil
 
@@ -124,6 +124,49 @@ class Test(unittest.TestCase):
     def test_reassociate_psk(self):
         self.configure('TestPSK-Reassociate', wpa_key_mgmt='WPA-PSK')
         self.validate_connection(self.wd, ft=False)
+
+    @fullmac_only('vwifi rejects CONNECT while retaining the old association')
+    def test_reassociate_rejected(self):
+        self.configure('TestPSK-Rejected')
+        device = self.wd.list_devices(1)[0]
+        original, target = self.bss_hostapd
+        device.get_ordered_network(self.ssid, full_scan=True)
+        device.connect_bssid(original.bssid)
+        original.wait_for_event('AP-STA-CONNECTED %s' % device.address)
+        connected = 'obj.state == DeviceState.connected'
+        self.wd.wait_for_object_condition(device, connected)
+        device.autoconnect = False
+        old_bss = device.connected_bss
+
+        # Like mwifiex returning -EALREADY, vwifi rejects CONNECT before
+        # leaving the original AP if the reassociation request is lost.
+        rule = Medium().rules.create()
+        self.addCleanup(rule.remove)
+        rule.source = device.address
+        rule.prefix = '20'
+        rule.drop = True
+        rule.match_times = 1
+        rule.enabled = True
+        device.roam(target.bssid)
+        self.wd.wait_for_object_condition(rule, 'obj.match_times == 0', 3)
+
+        # The scan queues behind CONNECT, so iwd has handled the error
+        # by the time it completes.
+        device.get_ordered_network(self.ssid, full_scan=True)
+        self.assertEqual(device.state, iwd.DeviceState.connected)
+        self.assertEqual(device.connected_bss, old_bss)
+        original.rekey(device.address)
+        testutil.test_ifaces_connected(original.ifname, device.name)
+
+        device.roam(target.bssid)
+        roaming = 'obj.state == DeviceState.roaming'
+        self.wd.wait_for_object_change(device, roaming, connected)
+        target.wait_for_event('AP-STA-CONNECTED %s' % device.address)
+        bss = target.bssid.replace(':', '')
+        condition = '"%s" in str(obj.connected_bss)' % bss
+        self.wd.wait_for_object_condition(device, condition, max_wait=5)
+        testutil.test_ifaces_connected(target.ifname, device.name)
+        device.disconnect()
 
     def test_roam_packet_loss(self):
         self.configure('TestPSK-PacketLoss')
