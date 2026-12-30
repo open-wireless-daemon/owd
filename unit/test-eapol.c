@@ -3337,6 +3337,10 @@ static const uint8_t eap_nak_tls[] = {
 static const uint8_t eap_failure[] = {
 	0x02, 0x00, 0x00, 0x04, 0x04, 0x02, 0x00, 0x04
 };
+/* A fresh EAP state accepts identifier 0 for a Success or Failure */
+static const uint8_t eap_failure_unsolicited[] = {
+	0x01, 0x00, 0x00, 0x04, 0x04, 0x00, 0x00, 0x04
+};
 
 static int verify_8021x_eap_nak(uint32_t ifindex,
 				const uint8_t *aa_addr, uint16_t proto,
@@ -3430,6 +3434,84 @@ static void eapol_sm_test_eap_nak(const void *data)
 				sizeof(eap_failure), false);
 	assert(ths->handshake_failed);
 
+	handshake_state_unref(hs);
+	eapol_exit();
+	eap_exit();
+}
+
+/*
+ * A PSK network has no use for EAP.  A forged EAP-Failure must not end
+ * the connection.  Without the control port the frame is assumed to be
+ * encrypted, as it is here.
+ */
+static void eapol_sm_test_psk_eap_failure(const void *data)
+{
+	const unsigned char psk[] = {
+		0xbf, 0x9a, 0xa3, 0x15, 0x53, 0x00, 0x12, 0x5e,
+		0x7a, 0x5e, 0xbb, 0x2a, 0x54, 0x9f, 0x8c, 0xd4,
+		0xed, 0xab, 0x8e, 0xe1, 0x2e, 0x94, 0xbf, 0xc2,
+		0x4b, 0x33, 0x57, 0xad, 0x04, 0x96, 0x65, 0xd9 };
+	const unsigned char ap_rsne[] = {
+		0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
+		0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00,
+		0x00, 0x0f, 0xac, 0x02, 0x00, 0x00 };
+	static uint8_t ap_address[] = { 0x24, 0xa2, 0xe1, 0xec, 0x17, 0x04 };
+	static uint8_t sta_address[] = { 0xa0, 0xa8, 0xcd, 0x1c, 0x7e, 0xc9 };
+	bool r;
+	struct handshake_state *hs;
+	struct test_handshake_state *ths;
+	struct eapol_sm *sm;
+
+	eap_init();
+	eapol_init();
+
+	snonce = eapol_key_test_4.key_nonce;
+	__handshake_set_get_nonce_func(test_nonce);
+
+	aa = ap_address;
+	spa = sta_address;
+	verify_step2_called = false;
+	expected_step2_frame = eapol_key_data_4;
+	expected_step2_frame_size = sizeof(eapol_key_data_4);
+	verify_step4_called = false;
+	expected_step4_frame = eapol_key_data_6;
+	expected_step4_frame_size = sizeof(eapol_key_data_6);
+
+	hs = test_handshake_state_new(1);
+	ths = l_container_of(hs, struct test_handshake_state, super);
+	handshake_state_set_protocol_version(hs, EAPOL_PROTOCOL_VERSION_2001);
+	handshake_state_set_event_func(hs, test_handshake_event, NULL);
+
+	sm = eapol_sm_new(hs);
+	eapol_register(sm);
+
+	handshake_state_set_pmk(hs, psk, sizeof(psk));
+	handshake_state_set_authenticator_address(hs, aa);
+	handshake_state_set_supplicant_address(hs, spa);
+
+	r = handshake_state_set_supplicant_ie(hs,
+				eapol_key_data_4 + EAPOL_FRAME_LEN(16));
+	assert(r);
+
+	handshake_state_set_authenticator_ie(hs, ap_rsne);
+	eapol_start(sm);
+
+	__eapol_set_tx_packet_func(verify_step2);
+	__eapol_rx_packet(1, aa, ETH_P_PAE, eapol_key_data_3,
+					sizeof(eapol_key_data_3), false);
+	assert(verify_step2_called);
+
+	__eapol_set_tx_packet_func(verify_step4);
+	__eapol_rx_packet(1, aa, ETH_P_PAE, eapol_key_data_5,
+					sizeof(eapol_key_data_5), false);
+	assert(verify_step4_called);
+
+	ths->handshake_failed = false;
+	__eapol_rx_packet(1, aa, ETH_P_PAE, eap_failure_unsolicited,
+					sizeof(eap_failure_unsolicited), false);
+	assert(!ths->handshake_failed);
+
+	eapol_sm_free(sm);
 	handshake_state_unref(hs);
 	eapol_exit();
 	eap_exit();
@@ -4062,6 +4144,8 @@ int main(int argc, char *argv[])
 				eapol_wpa_handshake_test, NULL);
 	add_aes_test("EAPoL/WPA2 PTK State Machine",
 				eapol_sm_test_ptk, NULL);
+	add_aes_test("EAPoL/WPA2 PSK ignores EAP-Failure",
+				eapol_sm_test_psk_eap_failure, NULL);
 	add_aes_test("EAPoL IGTK & 4-Way Handshake",
 				eapol_sm_test_igtk, NULL);
 	add_aes_test("EAPoL/WPA2 PTK & GTK State Machine",
