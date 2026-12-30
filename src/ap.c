@@ -822,27 +822,8 @@ static size_t ap_write_wsc_ie(struct ap_state *ap,
 	size_t len = 0;
 
 	/* WSC IE */
-	if (type == MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE && client_frame) {
-		const uint8_t *from = client_frame->address_2;
+	if (type == MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE) {
 		struct wsc_probe_response wsc_pr = {};
-		const struct mmpdu_probe_request *req =
-			mmpdu_body(client_frame);
-		size_t req_ies_len = (void *) client_frame + client_frame_len -
-			(void *) req->ies;
-		ssize_t req_wsc_data_size;
-
-		/*
-		 * Process the client Probe Request WSC IE first as it may
-		 * cause us to exit "active PBC mode" and that will be
-		 * immediately reflected in our Probe Response WSC IE.
-		 */
-		wsc_data = ie_tlv_extract_wsc_payload(req->ies, req_ies_len,
-							&req_wsc_data_size);
-		if (wsc_data) {
-			ap_process_wsc_probe_req(ap, from, wsc_data,
-							req_wsc_data_size);
-			l_free(wsc_data);
-		}
 
 		wsc_pr.version2 = true;
 		wsc_pr.state = WSC_STATE_CONFIGURED;
@@ -1303,6 +1284,37 @@ static size_t ap_build_beacon_pr_tail(struct ap_state *ap,
 	return len;
 }
 
+static uint8_t *ap_build_probe_resp(struct ap_state *ap,
+					const struct mmpdu_header *req,
+					size_t req_len, size_t *out_len)
+{
+	static const uint8_t zero_addr[6] = {};
+	const enum mpdu_management_subtype type =
+					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE;
+	const uint8_t *dest = req ? req->address_2 : zero_addr;
+	size_t size = 512 + ap_get_extra_ies_len(ap, type, req, req_len);
+	uint8_t *resp = l_new(uint8_t, size);
+	size_t len;
+
+	len = ap_build_beacon_pr_head(ap, type, dest, resp, size);
+	len += ap_build_beacon_pr_tail(ap, type, req, req_len, resp + len,
+						size - len);
+	*out_len = len;
+	return resp;
+}
+
+static void ap_append_probe_resp(struct ap_state *ap, struct l_genl_msg *cmd)
+{
+	_auto_(l_free) uint8_t *resp = NULL;
+	size_t len;
+
+	if (!wiphy_supports_probe_resp_offload(netdev_get_wiphy(ap->netdev)))
+		return;
+
+	resp = ap_build_probe_resp(ap, NULL, 0, &len);
+	l_genl_msg_append_attr(cmd, NL80211_ATTR_PROBE_RESP, len, resp);
+}
+
 static void ap_set_beacon_cb(struct l_genl_msg *msg, void *user_data)
 {
 	int error = l_genl_msg_get_error(msg);
@@ -1343,6 +1355,7 @@ void ap_update_beacon(struct ap_state *ap)
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_PROBE_RESP, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_ASSOC_RESP, 0, "");
+	ap_append_probe_resp(ap, cmd);
 
 	if (l_genl_family_send(ap->nl80211, cmd, ap_set_beacon_cb, NULL, NULL))
 		return;
@@ -2479,8 +2492,9 @@ static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
 	struct ie_tlv_iter iter;
 	const uint8_t *bssid = netdev_get_address(ap->netdev);
 	bool match = false;
-	uint32_t resp_len;
 	uint8_t *resp;
+	_auto_(l_free) uint8_t *wsc_data = NULL;
+	ssize_t wsc_len;
 
 	l_info("AP Probe Request from %s",
 		util_address_to_string(hdr->address_2));
@@ -2552,18 +2566,14 @@ static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
 	if (!match)
 		return;
 
-	resp_len = 512 + ap_get_extra_ies_len(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr, body + body_len - (void *) hdr);
-	resp = l_new(uint8_t, resp_len);
-	len = ap_build_beacon_pr_head(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr->address_2, resp, resp_len);
-	len += ap_build_beacon_pr_tail(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr, body + body_len - (void *) hdr,
-					resp + len, resp_len - len);
+	/* A PBC overlap must be reflected in the Probe Response. */
+	wsc_data = ie_tlv_extract_wsc_payload(req->ies, body_len - sizeof(*req),
+						&wsc_len);
+	if (wsc_data)
+		ap_process_wsc_probe_req(ap, hdr->address_2, wsc_data, wsc_len);
 
+	resp = ap_build_probe_resp(ap, hdr, body + body_len - (void *) hdr,
+					&len);
 	ap_send_mgmt_frame(ap, (struct mmpdu_header *) resp, len,
 				ap_probe_resp_cb, NULL);
 	l_free(resp);
@@ -2845,8 +2855,6 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 		0xff, 0xff, 0xff, 0xff, 0xff, 0xff
 	};
 
-	static const uint8_t zero_addr[6] = { 0 };
-
 	for (i = 0, nl_ciphers_cnt = 0; i < 8; i++)
 		if (ap->ciphers & (1 << i))
 			nl_ciphers[nl_ciphers_cnt++] =
@@ -2869,6 +2877,7 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_PROBE_RESP, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_ASSOC_RESP, 0, "");
+	ap_append_probe_resp(ap, cmd);
 
 	/* START_AP attrs */
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_BEACON_INTERVAL, 4,
@@ -2893,22 +2902,6 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 	if (ap->chandef.center1_frequency)
 		l_genl_msg_append_attr(cmd, NL80211_ATTR_CENTER_FREQ1, 4,
 					&ap->chandef.center1_frequency);
-
-	if (wiphy_supports_probe_resp_offload(wiphy)) {
-		uint8_t probe_resp[head_len + tail_len];
-		uint8_t *ptr = probe_resp;
-
-		ptr += ap_build_beacon_pr_head(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					zero_addr, ptr, sizeof(probe_resp));
-		ptr += ap_build_beacon_pr_tail(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					NULL, 0, ptr, sizeof(probe_resp) -
-					(ptr - probe_resp));
-
-		l_genl_msg_append_attr(cmd, NL80211_ATTR_PROBE_RESP,
-					ptr - probe_resp, probe_resp);
-	}
 
 	if (wiphy_has_ext_feature(wiphy,
 			NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211)) {
