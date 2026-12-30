@@ -8,7 +8,7 @@ from configparser import ConfigParser
 sys.path.append('../util')
 from iwd import IWD
 from iwd import PSKAgent
-from hwsim import Hwsim
+from medium import Medium
 from scan import watch_scan_triggers
 
 class Test(unittest.TestCase):
@@ -211,14 +211,14 @@ class Test(unittest.TestCase):
         conf = '[General]\nDisableANQP=0\n'
         os.system('echo "%s" > /tmp/main.conf' % conf)
 
-        hwsim = Hwsim()
+        medium = Medium()
 
-        cls.ssidccmp_2g_rule = hwsim.rules.create()
-        cls.ssidccmp_2g_rule.source = hwsim.get_radio('rad1').addresses[0]
+        cls.ssidccmp_2g_rule = medium.rules.create()
+        cls.ssidccmp_2g_rule.source = medium.get_radio('rad1').addresses[0]
         cls.ssidccmp_2g_rule.enabled = True
 
-        cls.ssidccmp_5g_rule = hwsim.rules.create()
-        cls.ssidccmp_5g_rule.source = hwsim.get_radio('rad2').addresses[0]
+        cls.ssidccmp_5g_rule = medium.rules.create()
+        cls.ssidccmp_5g_rule.source = medium.get_radio('rad2').addresses[0]
         cls.ssidccmp_5g_rule.enabled = True
 
     @classmethod

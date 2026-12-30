@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 from config import ctx
 
@@ -38,12 +38,12 @@ class Test(unittest.TestCase):
         self.hostapd.set_value('vendor_elements', 'dd0cf4f5e8050500000000000000')
         self.hostapd.reload()
 
-        hwsim = Hwsim()
-        rule = hwsim.rules.create()
+        medium = Medium()
+        rule = medium.rules.create()
         self.addCleanup(rule.remove)
 
         # An ACK uses the original frame's bytes with the radios reversed.
-        rule.source = hwsim.get_radio('rad0').addresses[0]
+        rule.source = medium.get_radio('rad0').addresses[0]
         rule.ack_only = True
         rule.drop = True
         rule.prefix = 'b0'

@@ -12,26 +12,26 @@ from iwd import NetworkType
 import testutil
 
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 
 class Test(unittest.TestCase):
     # Normally the time between a failed roam attempt and the next roam attempt
     # is 60 seconds (default RoamRetryInterval). Test that we retry roaming
     # faster if the transition looks like this: LOW [roam] [same bss] HIGH LOW.
     def test_fast_retry(self):
-        hwsim = Hwsim()
+        medium = Medium()
 
         bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                         HostapdCLI(config='ssid2.conf') ]
-        bss_radio =  [ hwsim.get_radio('rad0'),
-                       hwsim.get_radio('rad1') ]
+        bss_radio =  [ medium.get_radio('rad0'),
+                       medium.get_radio('rad1') ]
 
-        rule0 = hwsim.rules.create()
+        rule0 = medium.rules.create()
         rule0.source = bss_radio[0].addresses[0]
         rule0.bidirectional = True
         rule0.enabled = True
 
-        rule1 = hwsim.rules.create()
+        rule1 = medium.rules.create()
         rule1.source = bss_radio[1].addresses[0]
         rule1.bidirectional = True
         rule1.enabled = True

@@ -11,7 +11,7 @@ from iwd import NetworkType
 from iwd import IWD_CONFIG_DIR
 
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 
 import time
 
@@ -326,28 +326,28 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.hwsim = Hwsim()
+        cls.medium = Medium()
 
         cls.bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                             HostapdCLI(config='ssid2.conf'),
                             HostapdCLI(config='ssid3.conf') ]
-        cls.bss_radio =  [ cls.hwsim.get_radio('rad0'),
-                       cls.hwsim.get_radio('rad1'),
-                       cls.hwsim.get_radio('rad2') ]
+        cls.bss_radio =  [ cls.medium.get_radio('rad0'),
+                       cls.medium.get_radio('rad1'),
+                       cls.medium.get_radio('rad2') ]
 
-        cls.rule0 = cls.hwsim.rules.create()
+        cls.rule0 = cls.medium.rules.create()
         cls.rule0.source = cls.bss_radio[0].addresses[0]
         cls.rule0.bidirectional = True
         cls.rule0.signal = -2000
         cls.rule0.enabled = True
 
-        cls.rule1 = cls.hwsim.rules.create()
+        cls.rule1 = cls.medium.rules.create()
         cls.rule1.source = cls.bss_radio[1].addresses[0]
         cls.rule1.bidirectional = True
         cls.rule1.signal = -7000
         cls.rule1.enabled = True
 
-        cls.rule2 = cls.hwsim.rules.create()
+        cls.rule2 = cls.medium.rules.create()
         cls.rule2.source = cls.bss_radio[2].addresses[0]
         cls.rule2.bidirectional = True
         cls.rule2.signal = -8000
@@ -357,7 +357,7 @@ class Test(unittest.TestCase):
     def tearDownClass(cls):
         IWD.clear_storage()
 
-        cls.hwsim.rules.remove_all()
+        cls.medium.rules.remove_all()
 
 if __name__ == '__main__':
     unittest.main(exit=True)

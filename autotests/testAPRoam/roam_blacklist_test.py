@@ -9,7 +9,7 @@ from iwd import IWD, IWD_CONFIG_DIR
 from iwd import NetworkType
 
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 
 class Test(unittest.TestCase):
     def validate_connected(self, hostapd):
@@ -142,16 +142,16 @@ class Test(unittest.TestCase):
     def setUpClass(cls):
         IWD.copy_to_storage("main.conf.roaming", IWD_CONFIG_DIR, "main.conf")
         IWD.copy_to_storage('TestAPRoam.psk')
-        hwsim = Hwsim()
+        medium = Medium()
 
         cls.bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                             HostapdCLI(config='ssid2.conf'),
                             HostapdCLI(config='ssid3.conf') ]
         HostapdCLI.group_neighbors(*cls.bss_hostapd)
 
-        rad0 = hwsim.get_radio('rad0')
-        rad1 = hwsim.get_radio('rad1')
-        rad2 = hwsim.get_radio('rad2')
+        rad0 = medium.get_radio('rad0')
+        rad1 = medium.get_radio('rad1')
+        rad2 = medium.get_radio('rad2')
 
         cls.neighbor_list = [
             (cls.bss_hostapd[0].bssid, "8f0000005101060603000000"),
@@ -160,17 +160,17 @@ class Test(unittest.TestCase):
         ]
 
 
-        cls.rule_ssid1 = hwsim.rules.create()
+        cls.rule_ssid1 = medium.rules.create()
         cls.rule_ssid1.source = rad0.addresses[0]
         cls.rule_ssid1.bidirectional = True
         cls.rule_ssid1.enabled = True
 
-        cls.rule_ssid2 = hwsim.rules.create()
+        cls.rule_ssid2 = medium.rules.create()
         cls.rule_ssid2.source = rad1.addresses[0]
         cls.rule_ssid2.bidirectional = True
         cls.rule_ssid2.enabled = True
 
-        cls.rule_ssid3 = hwsim.rules.create()
+        cls.rule_ssid3 = medium.rules.create()
         cls.rule_ssid3.source = rad2.addresses[0]
         cls.rule_ssid3.bidirectional = True
         cls.rule_ssid3.enabled = True

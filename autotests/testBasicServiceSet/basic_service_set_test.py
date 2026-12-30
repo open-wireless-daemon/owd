@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 
@@ -66,7 +66,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('ssidTKIP.psk')
 
@@ -74,15 +74,15 @@ class Test(unittest.TestCase):
                             HostapdCLI(config='ssidTKIP-2.conf') ]
 
 
-        rad0 = hwsim.get_radio('rad0')
-        rad1 = hwsim.get_radio('rad1')
+        rad0 = medium.get_radio('rad0')
+        rad1 = medium.get_radio('rad1')
 
-        cls.rule_bss0 = hwsim.rules.create()
+        cls.rule_bss0 = medium.rules.create()
         cls.rule_bss0.source = rad0.addresses[0]
         cls.rule_bss0.bidirectional = True
         cls.rule_bss0.drop = True
 
-        cls.rule_bss1 = hwsim.rules.create()
+        cls.rule_bss1 = medium.rules.create()
         cls.rule_bss1.source = rad1.addresses[0]
         cls.rule_bss1.bidirectional = True
         cls.rule_bss1.drop = True

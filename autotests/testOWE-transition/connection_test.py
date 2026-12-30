@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import NetworkType
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 import testutil
 
 class Test(unittest.TestCase):
@@ -180,8 +180,8 @@ class Test(unittest.TestCase):
         # Set the open network signal strength very low so it gets put last on
         # the network bss_list, forcing the additional open network to be
         # checked first.
-        self.rule0 = self.hwsim.rules.create()
-        self.rule0.source = self.hwsim.get_radio('rad0').addresses[0]
+        self.rule0 = self.medium.rules.create()
+        self.rule0.source = self.medium.get_radio('rad0').addresses[0]
         self.rule0.signal = -4000
         self.rule0.enabled = True
 
@@ -198,7 +198,7 @@ class Test(unittest.TestCase):
         self.hapd_open2 = HostapdCLI(config='ssidOpen-2.conf')
         self.hapd_open2.default()
 
-        self.hwsim = Hwsim()
+        self.medium = Medium()
 
     def tearDown(self):
         IWD.clear_storage()
@@ -206,7 +206,7 @@ class Test(unittest.TestCase):
         self.wd = None
         self.hapd_open = None
         self.hapd_owe = None
-        self.hwsim = None
+        self.medium = None
 
     @classmethod
     def setUpClass(cls):

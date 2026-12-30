@@ -8,7 +8,7 @@ from iwd import IWD, SharedCodeAgent, DeviceState
 from iwd import DeviceProvisioning
 from wpas import Wpas
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 from config import ctx
 from time import time
 import os

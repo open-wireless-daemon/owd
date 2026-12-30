@@ -6,7 +6,7 @@ import sys, os
 sys.path.append('../util')
 from iwd import IWD
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 
 class Test(unittest.TestCase):
@@ -68,7 +68,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('TestFT.psk')
 
@@ -81,16 +81,16 @@ class Test(unittest.TestCase):
         cls.bss_hostapd[0].set_value('ocv', '0')
         cls.bss_hostapd[0].set_value('ieee80211w', '0')
 
-        rad0 = hwsim.get_radio('rad0')
-        rad1 = hwsim.get_radio('rad1')
+        rad0 = medium.get_radio('rad0')
+        rad1 = medium.get_radio('rad1')
 
-        cls.rule0 = hwsim.rules.create()
+        cls.rule0 = medium.rules.create()
         cls.rule0.source = rad0.addresses[0]
         cls.rule0.bidirectional = True
         cls.rule0.signal = -8000
         cls.rule0.enabled = True
 
-        cls.rule1 = hwsim.rules.create()
+        cls.rule1 = medium.rules.create()
         cls.rule1.source = rad1.addresses[0]
         cls.rule1.bidirectional = True
         cls.rule1.signal = -8500

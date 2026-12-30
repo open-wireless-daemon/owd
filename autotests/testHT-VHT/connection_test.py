@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 import testutil
 from hostapd import HostapdCLI
 
@@ -39,31 +39,31 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(ordered_network.network_object, condition)
 
     def test_connection_success(self):
-        hwsim = Hwsim()
+        medium = Medium()
         non_ht_hostapd = HostapdCLI(config='non-ht-vht.conf')
         ht_hostapd = HostapdCLI(config='ht.conf')
         vht_hostapd = HostapdCLI(config='vht.conf')
-        non_ht_radio = hwsim.get_radio('rad0')
-        ht_radio = hwsim.get_radio('rad1')
-        vht_radio = hwsim.get_radio('rad2')
+        non_ht_radio = medium.get_radio('rad0')
+        ht_radio = medium.get_radio('rad1')
+        vht_radio = medium.get_radio('rad2')
 
         self.assertIsNotNone(non_ht_hostapd)
         self.assertIsNotNone(ht_hostapd)
         self.assertIsNotNone(vht_hostapd)
 
-        rule0 = hwsim.rules.create()
+        rule0 = medium.rules.create()
         rule0.source = vht_radio.addresses[0]
         rule0.bidirectional = True
         rule0.signal = -5100
         rule0.enabled = True
 
-        rule1 = hwsim.rules.create()
+        rule1 = medium.rules.create()
         rule1.source = ht_radio.addresses[0]
         rule1.bidirectional = True
         rule1.signal = -5200
         rule1.enabled = True
 
-        rule2 = hwsim.rules.create()
+        rule2 = medium.rules.create()
         rule2.source = non_ht_radio.addresses[0]
         rule2.bidirectional = True
         rule2.signal = -5300

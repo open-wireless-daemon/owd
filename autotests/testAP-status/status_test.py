@@ -5,8 +5,8 @@ from scapy.layers.dot11 import (AKMSuite, Dot11, Dot11AssoReq, Dot11Auth,
                                 Dot11Elt, Dot11EltRSN, Dot11ReassoReq,
                                 RSNCipherSuite)
 
-from hwsim import Hwsim
 from iwd import IWD
+from medium import Medium
 
 class Test(unittest.TestCase):
     def test_rejection_frames(self):
@@ -17,13 +17,13 @@ class Test(unittest.TestCase):
         ap, sta = wd.list_devices(2)
         ap.start_ap('Status')
 
-        hwsim = Hwsim()
-        radio = next(r for r in hwsim.radios.values()
+        medium = Medium()
+        radio = next(r for r in medium.radios.values()
                      if sta.address in r.addresses)
         hdr = Dot11(addr1=ap.address, addr2=sta.address, addr3=ap.address)
 
-        reply = hwsim.rules.create()
-        expected = hwsim.rules.create()
+        reply = medium.rules.create()
+        expected = medium.rules.create()
         for rule in (reply, expected):
             self.addCleanup(rule.remove)
             rule.source = ap.address
@@ -46,7 +46,7 @@ class Test(unittest.TestCase):
                 rule.match_times = 1
                 rule.enabled = True
 
-            hwsim.spoof_frame(radio, 2437, ap.address, bytes(hdr/request))
+            medium.spoof_frame(radio, 2437, ap.address, bytes(hdr/request))
             with self.subTest(request=request.name, response=response,
                               code=code):
                 wd.wait_for_object_condition(reply, 'obj.match_times == 0', 5)

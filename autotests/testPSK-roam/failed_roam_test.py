@@ -6,7 +6,7 @@ import os, sys
 sys.path.append('../util')
 from iwd import IWD
 from iwd import NetworkType, DeviceState
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 
@@ -87,7 +87,7 @@ class Test(unittest.TestCase):
         self.connect(self.wd, device, self.bss_hostapd[0])
 
         # Let the target AP receive the request but hold back its reply.
-        rule = Hwsim().rules.create()
+        rule = Medium().rules.create()
         self.addCleanup(rule.remove)
         rule.prefix = '30'  # Reassociation Response
         rule.destination = device.address
@@ -230,7 +230,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('TestFT.psk')
 
@@ -243,38 +243,38 @@ class Test(unittest.TestCase):
         cls.bss_hostapd[2].set_address('12:00:00:00:00:03')
 
         # Drop Authenticate frames
-        cls.rule0 = hwsim.rules.create()
-        cls.rule0.source = hwsim.get_radio('rad1').addresses[0]
+        cls.rule0 = medium.rules.create()
+        cls.rule0.source = medium.get_radio('rad1').addresses[0]
         cls.rule0.prefix = 'b0'
         cls.rule0.drop = True
 
         # Drop Associate frames
-        cls.assoc_rule = hwsim.rules.create()
+        cls.assoc_rule = medium.rules.create()
         cls.assoc_rule.prefix = '20'
         cls.assoc_rule.drop = True
 
         # Drop Action frames
-        cls.rule1 = hwsim.rules.create()
+        cls.rule1 = medium.rules.create()
         cls.rule1.bidirectional = True
         cls.rule1.prefix = 'd0'
         cls.rule1.drop = True
 
         # Causes IWD to immediately roam away from BSS 0
-        cls.rule2 = hwsim.rules.create()
-        cls.rule2.source = hwsim.get_radio('rad0').addresses[0]
+        cls.rule2 = medium.rules.create()
+        cls.rule2.source = medium.get_radio('rad0').addresses[0]
         cls.rule2.signal = -8000
 
         # Causes IWD to first prefer BSS 1 to roam, then BSS 2.
-        cls.rule3 = hwsim.rules.create()
-        cls.rule3.source = hwsim.get_radio('rad2').addresses[0]
+        cls.rule3 = medium.rules.create()
+        cls.rule3.source = medium.get_radio('rad2').addresses[0]
         cls.rule3.signal = -7000
 
-        cls.rule_bss0 = hwsim.rules.create()
-        cls.rule_bss0.source = hwsim.get_radio('rad0').addresses[0]
-        cls.rule_bss1 = hwsim.rules.create()
-        cls.rule_bss1.source = hwsim.get_radio('rad1').addresses[0]
-        cls.rule_bss2 = hwsim.rules.create()
-        cls.rule_bss2.source = hwsim.get_radio('rad2').addresses[0]
+        cls.rule_bss0 = medium.rules.create()
+        cls.rule_bss0.source = medium.get_radio('rad0').addresses[0]
+        cls.rule_bss1 = medium.rules.create()
+        cls.rule_bss1.source = medium.get_radio('rad1').addresses[0]
+        cls.rule_bss2 = medium.rules.create()
+        cls.rule_bss2.source = medium.get_radio('rad2').addresses[0]
 
         HostapdCLI.group_neighbors(*cls.bss_hostapd)
 

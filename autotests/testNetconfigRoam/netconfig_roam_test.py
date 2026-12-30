@@ -9,7 +9,7 @@ from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
 from iwd import DeviceState
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 
@@ -57,19 +57,19 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('TestFT.psk')
 
         cls.bss_hostapd = [ HostapdCLI(config='ft-psk-ccmp-1.conf'),
                             HostapdCLI(config='ft-psk-ccmp-2.conf') ]
 
-        rule0 = hwsim.rules.create()
+        rule0 = medium.rules.create()
         rule0.source = cls.bss_hostapd[0].bssid
         rule0.signal = -6000
         rule0.enabled = True
 
-        rule1 = hwsim.rules.create()
+        rule1 = medium.rules.create()
         rule1.source = cls.bss_hostapd[1].bssid
         rule1.signal = -2000
         rule1.enabled = True

@@ -6,7 +6,7 @@ import sys
 sys.path.append('../util')
 import iwd
 from iwd import IWD, NetworkType, PSKAgent
-from hwsim import Hwsim
+from medium import Medium
 from config import ctx
 
 class Test(unittest.TestCase):
@@ -17,8 +17,8 @@ class Test(unittest.TestCase):
 
         # hw.conf assigns different capabilities to rad0 and rad1.
         by_address = {dev.address: dev for dev in devices}
-        hwsim = Hwsim()
-        return [by_address[hwsim.get_radio(name).addresses[0]]
+        medium = Medium()
+        return [by_address[medium.get_radio(name).addresses[0]]
                 for name in ('rad0', 'rad1')]
 
     def test_no_ap_mode(self):

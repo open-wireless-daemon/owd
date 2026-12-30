@@ -8,7 +8,7 @@ from iwd import IWD, SharedCodeAgent, DeviceState
 from iwd import DeviceProvisioning
 from wpas import Wpas
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 from config import ctx
 from time import time
 import os
@@ -293,23 +293,23 @@ class Test(unittest.TestCase):
         self.hapd.disable()
         self.hapd_hidden = HostapdCLI('ssidHidden.conf')
         self.hapd_hidden.disable()
-        self.hwsim = Hwsim()
+        self.medium = Medium()
 
-        self.rule_xchg_resp = self.hwsim.rules.create()
+        self.rule_xchg_resp = self.medium.rules.create()
         self.rule_xchg_resp.prefix = 'd0'
         self.rule_xchg_resp.match_offset = 24
         self.rule_xchg_resp.match = '04 09 50 6f 9a 1a 01 08'
         self.rule_xchg_resp.match_times = 1
         self.rule_xchg_resp.drop = True
 
-        self.rule_reveal_resp = self.hwsim.rules.create()
+        self.rule_reveal_resp = self.medium.rules.create()
         self.rule_reveal_resp.prefix = 'd0'
         self.rule_reveal_resp.match_offset = 24
         self.rule_reveal_resp.match = '04 09 50 6f 9a 1a 01 0a'
         self.rule_reveal_resp.match_times = 1
         self.rule_reveal_resp.drop = True
 
-        self.rule_reveal_req = self.hwsim.rules.create()
+        self.rule_reveal_req = self.medium.rules.create()
         self.rule_reveal_req.prefix = 'd0'
         self.rule_reveal_req.match_offset = 24
         self.rule_reveal_req.match = '04 09 50 6f 9a 1a 01 09'

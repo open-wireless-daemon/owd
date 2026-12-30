@@ -10,15 +10,15 @@ from iwd import NetworkType
 import testutil
 
 import hostapd
-from hwsim import Hwsim
+from medium import Medium
 
 class Test(unittest.TestCase):
 
     def test_connection_success(self):
-        hwsim = Hwsim()
+        medium = Medium()
 
-        bss_radio0 = hwsim.get_radio('rad0')
-        bss_radio1 = hwsim.get_radio('rad1')
+        bss_radio0 = medium.get_radio('rad0')
+        bss_radio1 = medium.get_radio('rad1')
 
         self.assertIsNotNone(bss_radio0)
 
@@ -34,14 +34,14 @@ class Test(unittest.TestCase):
         condition = 'not obj.connected'
         wd.wait_for_object_condition(ordered_network.network_object, condition)
 
-        rule0 = hwsim.rules.create()
+        rule0 = medium.rules.create()
         rule0.source = bss_radio0.addresses[0]
         rule0.bidirectional = True
         rule0.drop = True
         rule0.prefix = 'b0'
         rule0.enabled = True
 
-        rule1 = hwsim.rules.create()
+        rule1 = medium.rules.create()
         rule1.source = bss_radio1.addresses[0]
         rule1.bidirectional = True
         rule1.drop = True
@@ -60,9 +60,9 @@ class Test(unittest.TestCase):
             ordered_network.network_object.connect()
 
     def tearDown(self):
-        hwsim = Hwsim()
-        for rule in list(hwsim.rules.keys()):
-            del hwsim.rules[rule]
+        medium = Medium()
+        for rule in list(medium.rules.keys()):
+            del medium.rules[rule]
 
     @classmethod
     def setUpClass(cls):

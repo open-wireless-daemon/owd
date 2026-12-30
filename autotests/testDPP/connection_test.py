@@ -8,7 +8,7 @@ from iwd import IWD
 from iwd import DeviceProvisioning
 from wpas import Wpas
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 from config import ctx
 
 class Test(unittest.TestCase):
@@ -136,9 +136,9 @@ class Test(unittest.TestCase):
         self.device = self.wd.list_devices(1)[0]
         self.hapd = HostapdCLI('hostapd.conf')
         self.hapd.disable()
-        self.hwsim = Hwsim()
+        self.medium = Medium()
 
-        self.rule0 = self.hwsim.rules.create()
+        self.rule0 = self.medium.rules.create()
         self.rule0.prefix = 'd0'
         self.rule0.match_offset = 24
         self.rule0.match = '04 09 50 6f 9a 1a 01 01'

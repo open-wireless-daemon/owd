@@ -8,7 +8,7 @@ sys.path.append('../util')
 import iwd
 from iwd import IWD
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 
 class TstAgent(iwd.SignalAgent):
     def handle_new_level(self, path, level):
@@ -18,7 +18,7 @@ class TstAgent(iwd.SignalAgent):
 
 class Test(unittest.TestCase):
     def test_rssi_agent(self):
-        rule = Hwsim().rules.create()
+        rule = Medium().rules.create()
         rule.signal = -4000
         rule.enabled = True
 

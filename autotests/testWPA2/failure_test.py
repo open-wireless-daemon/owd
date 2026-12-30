@@ -9,7 +9,7 @@ from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 import testutil
 
 class Test(unittest.TestCase):
@@ -55,10 +55,10 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(ordered_network.network_object, condition)
 
         # Give the AP time to deauthenticate before association.
-        hwsim = Hwsim()
-        rule = hwsim.rules.create()
+        medium = Medium()
+        rule = medium.rules.create()
         self.addCleanup(rule.remove)
-        rule.destination = hwsim.get_radio('rad0').addresses[0]
+        rule.destination = medium.get_radio('rad0').addresses[0]
         rule.prefix = '00'  # Association Request
         rule.delay = 500
         rule.enabled = True

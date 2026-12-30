@@ -6,7 +6,7 @@ from pathlib import Path
 from scapy.all import ARP, Ether, sendp
 
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 from iwd import IWD
 import testutil
 
@@ -32,14 +32,14 @@ class Test(unittest.TestCase):
         device = wd.list_devices(1)[0]
         device.get_ordered_network('TestFT', full_scan=True)
 
-        hwsim = Hwsim()
-        loss = hwsim.rules.create()
+        medium = Medium()
+        loss = medium.rules.create()
         self.addCleanup(loss.remove)
         loss.source = device.address
         loss.prefix = '08'
         loss.drop = True
 
-        report = hwsim.rules.create()
+        report = medium.rules.create()
         self.addCleanup(report.remove)
         report.destination = device.address
         report.prefix = 'd0'

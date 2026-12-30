@@ -8,7 +8,7 @@ import dbus
 sys.path.append('../util')
 import iwd
 from iwd import IWD
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 
 BSS_INTERFACE = 'net.connman.iwd.BasicServiceSet'
@@ -54,7 +54,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        Hwsim()
+        Medium()
         cls.hostapd = [
             HostapdCLI(config='ssidWPA2.conf'),
             HostapdCLI(config='ssidSAE.conf'),

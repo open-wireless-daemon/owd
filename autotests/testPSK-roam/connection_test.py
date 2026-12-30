@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 
@@ -136,7 +136,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('TestFT.psk')
 
@@ -146,22 +146,22 @@ class Test(unittest.TestCase):
         unused = HostapdCLI(config='ft-psk-ccmp-3.conf')
         unused.disable()
 
-        rad0 = hwsim.get_radio('rad0')
-        rad3 = hwsim.get_radio('rad3')
+        rad0 = medium.get_radio('rad0')
+        rad3 = medium.get_radio('rad3')
 
-        cls.rule0 = hwsim.rules.create()
+        cls.rule0 = medium.rules.create()
         cls.rule0.source = rad3.addresses[0]
         cls.rule0.bidirectional = True
         cls.rule0.signal = -2000
         cls.rule0.prefix = 'b0'
         cls.rule0.drop = True
 
-        cls.rule1 = hwsim.rules.create()
+        cls.rule1 = medium.rules.create()
         cls.rule1.source = rad3.addresses[0]
         cls.rule1.prefix = '08'
         cls.rule1.drop = True
 
-        cls.rule2 = hwsim.rules.create()
+        cls.rule2 = medium.rules.create()
         cls.rule2.source = rad0.addresses[0]
         cls.rule2.signal = -7000
 

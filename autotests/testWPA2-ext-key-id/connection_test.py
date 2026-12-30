@@ -9,7 +9,7 @@ from iwd import IWD_CONFIG_DIR
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 

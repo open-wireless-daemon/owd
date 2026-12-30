@@ -8,7 +8,7 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
+from medium import Medium
 from hostapd import HostapdCLI
 import testutil
 
@@ -79,7 +79,7 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        hwsim = Hwsim()
+        medium = Medium()
 
         IWD.copy_to_storage('TestFT.psk')
 
@@ -92,9 +92,9 @@ class Test(unittest.TestCase):
         cls.bss_hostapd[0].set_address('12:00:00:00:00:01')
         cls.bss_hostapd[1].set_address('12:00:00:00:00:02')
 
-        rad1 = hwsim.get_radio('rad1')
+        rad1 = medium.get_radio('rad1')
 
-        cls.rule0 = hwsim.rules.create()
+        cls.rule0 = medium.rules.create()
         cls.rule0.destination = rad1.addresses[0]
         cls.rule0.prefix = '08'
         cls.rule0.drop = True

@@ -7,13 +7,13 @@ from scapy.all import ARP, Ether, conf, sendp
 
 from config import ctx
 from hostapd import HostapdCLI
-from hwsim import Hwsim
+from medium import Medium
 from iwd import IWD
 
 
 class Test(unittest.TestCase):
     def setUp(self):
-        self.hwsim = Hwsim()
+        self.medium = Medium()
         self.first = HostapdCLI('ft-psk-ccmp-1.conf')
         self.second = HostapdCLI('ft-psk-ccmp-2.conf')
         address = '192.0.2.10'
@@ -34,7 +34,7 @@ class Test(unittest.TestCase):
         d.wait_for_event('connecting (netconfig)')
 
     def rule(self, prefix):
-        rule = self.hwsim.rules.create()
+        rule = self.medium.rules.create()
         self.addCleanup(rule.remove)
         rule.source = self.second.bssid
         rule.prefix = prefix
