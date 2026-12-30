@@ -684,6 +684,20 @@ static void netdev_set_rssi_level_idx(struct netdev *netdev)
 	netdev->cur_rssi_level_idx = new_level;
 }
 
+static bool netdev_can_process_rssi(const struct netdev *netdev)
+{
+	if (netdev->connected)
+		return true;
+
+	/*
+	 * The first CQM notification can precede both the CONNECT ACK and
+	 * event.  Ignore notifications while CONNECT is still queued.  Once
+	 * sent, station can remember a low signal until the link is ready.
+	 */
+	return netdev->connect_cmd_id &&
+		l_genl_family_request_sent(nl80211, netdev->connect_cmd_id);
+}
+
 static void netdev_cqm_event_rssi_value(struct netdev *netdev, int rssi_val)
 {
 	bool new_rssi_low;
@@ -692,7 +706,7 @@ static void netdev_cqm_event_rssi_value(struct netdev *netdev, int rssi_val)
 					netdev->low_signal_threshold_5ghz :
 					netdev->low_signal_threshold;
 
-	if (!netdev->connected)
+	if (!netdev_can_process_rssi(netdev))
 		return;
 
 	if (rssi_val > 127)
@@ -1173,7 +1187,7 @@ static void netdev_cqm_event_rssi_threshold(struct netdev *netdev,
 {
 	int event;
 
-	if (!netdev->operational)
+	if (!netdev_can_process_rssi(netdev))
 		return;
 
 	if (rssi_event != NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW &&
