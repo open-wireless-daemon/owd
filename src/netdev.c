@@ -4149,14 +4149,8 @@ static void netdev_cmd_set_cqm_cb(struct l_genl_msg *msg, void *user_data)
 static int netdev_cqm_rssi_update(struct netdev *netdev)
 {
 	struct l_genl_msg *msg;
-	struct netdev_handshake_state *nhs = l_container_of(netdev->handshake,
-				struct netdev_handshake_state, super);
 
-	/*
-	 * Fullmac cards handle roaming in firmware, there is no need to set
-	 * CQM thresholds
-	 */
-	if (nhs->type == CONNECTION_TYPE_FULLMAC)
+	if (wiphy_supports_firmware_roam(netdev->wiphy))
 		return 0;
 
 	l_debug("");
@@ -4185,6 +4179,18 @@ static int netdev_cqm_rssi_update(struct netdev *netdev)
 	return 0;
 }
 
+static void netdev_recheck_rssi_cb(const struct diagnostic_station_info *info,
+							void *user_data)
+{
+	struct netdev *netdev = user_data;
+
+	if (!info || !info->have_cur_rssi || !netdev->handshake ||
+			memcmp(info->addr, netdev->handshake->aa, ETH_ALEN))
+		return;
+
+	netdev_cqm_event_rssi_value(netdev, info->cur_rssi);
+}
+
 static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 					int threshold_5ghz)
 {
@@ -4192,6 +4198,7 @@ static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 					netdev->low_signal_threshold_5ghz :
 					netdev->low_signal_threshold;
 	int new = netdev->frequency > 4000 ? threshold_5ghz : threshold;
+	int ret;
 
 	if (current == new)
 		return -EALREADY;
@@ -4201,7 +4208,18 @@ static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 	netdev->low_signal_threshold = threshold;
 	netdev->low_signal_threshold_5ghz = threshold_5ghz;
 
-	return netdev_cqm_rssi_update(netdev);
+	ret = netdev_cqm_rssi_update(netdev);
+
+	/*
+	 * A low signal may have already armed the roam timer.  If the
+	 * signal equals the new threshold the driver may not report a
+	 * high event to cancel it.
+	 */
+	if (!ret && new < current && netdev->cur_rssi_low)
+		netdev_get_current_station(netdev, netdev_recheck_rssi_cb,
+								netdev, NULL);
+
+	return ret;
 }
 
 int netdev_lower_signal_threshold(struct netdev *netdev)
