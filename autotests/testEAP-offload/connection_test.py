@@ -19,6 +19,7 @@ class Test(unittest.TestCase):
         profile = 'ttls.8021x' if password else 'tls.8021x'
         IWD.copy_to_storage(profile, name='EAPOffload.8021x')
         self.events = StationEvents()
+        self.addCleanup(self.events.close)
         self.wd = IWD(True)
         self.addCleanup(self.wd.stop)
         if password:
@@ -30,8 +31,7 @@ class Test(unittest.TestCase):
         network = self.device.get_ordered_network('EAPOffload', full_scan=True)
         self.assertEqual(network.type, NetworkType.eap)
         self.network = network.network_object
-        self.events.watch(self.device.name, ready='scan finished')
-        self.exchange = self.events.mark()
+        self.events.watch(self.device.name)
 
     def handshake(self, ap):
         # EAP success alone does not mean the firmware has installed keys.
@@ -42,7 +42,7 @@ class Test(unittest.TestCase):
         self.assertIn('[AUTHORIZED]', ap.sta_status(self.device.address)['flags'])
         # The AP sees the same whoever answers it. Only the firmware
         # reports the port as authorized, once for each handshake.
-        self.events.wait(events.AUTHORIZED, since=self.exchange)
+        self.events.wait_authorized(since=self.exchange)
         self.exchange = self.events.mark()
         testutil.test_iface_operstate(self.device.name)
         testutil.test_ifaces_connected(ap.ifname, self.device.name)
@@ -78,7 +78,7 @@ class Test(unittest.TestCase):
         # It has to be the same link. A station which lost it and came
         # back would have been through EAP and a handshake as well.
         self.assertEqual(self.events.count(events.DISCONNECTED), 0)
-        self.assertEqual(self.events.count(events.CONNECTED), 1)
+        self.assertEqual(self.events.count(events.CONNECT, status=0), 1)
         self.device.disconnect()
         self.disconnected()
 

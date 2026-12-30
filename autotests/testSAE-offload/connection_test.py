@@ -17,7 +17,7 @@ FULLMAC_FEATURES = { 'rad2': ('fw_roam', 'sae_offload') }
 class Test(unittest.TestCase):
     def scan(self, ssid):
         network = self.device.get_ordered_network(ssid, full_scan=True)
-        self.events.watch(self.device.name, ready='scan finished')
+        self.events.watch(self.device.name)
         return network
 
     def network(self, ssid, password='secret123'):
@@ -122,8 +122,8 @@ class Test(unittest.TestCase):
         self.check_failure('secret123')
         self.assertEqual(reject.match_times, 0)
         # The firmware passes on the status of the AP
-        self.assertEqual(self.events.count('failed to connect to %s, '
-                                    'status: 77' % self.ap.bssid), 1)
+        self.assertEqual(self.events.count(events.CONNECT, status=77,
+                                            bssid=self.ap.bssid), 1)
 
     def test_firmware_roam(self):
         self.ap.set_value('ssid', 'SAEOffload-H2E')
@@ -147,6 +147,7 @@ class Test(unittest.TestCase):
         self.ap.wait_for_event('AP-ENABLED')
         self.h2e.pmksa_flush()
         self.events = StationEvents()
+        self.addCleanup(self.events.close)
         self.wd = IWD(True)
         self.device = self.wd.list_devices(1)[0]
 
