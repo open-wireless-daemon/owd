@@ -80,11 +80,15 @@ class Rule:
                                 control byte, which selects the subtype.
         match, match_offset     Only management frames with these bytes
                                 (hex) at this offset.
+        frequency               Only management frames on this frequency
+                                in MHz. Zero matches all frequencies.
         match_times             Number of management frames left to match.
         ack_only                Match the return ACK of a management frame.
+        status_delay            Hold back the TX status (ms), including
+                                for broadcasts which have no ACK.
         enabled
     '''
-    _softmac = ('frequency', 'priority')
+    _softmac = ('priority',)
 
     def __init__(self, rules):
         self.__dict__['_rules'] = rules
@@ -92,7 +96,7 @@ class Rule:
         self.__dict__['_applied'] = {}
         self.__dict__['_values'] = dict(source=None, destination=None,
                 bidirectional=False, signal=0, drop=False, delay=0,
-                ack_only=False, drop_ack=True,
+                ack_only=False, drop_ack=True, frequency=0, status_delay=0,
                 prefix=None, match=None, match_offset=0, match_times=-1,
                 enabled=False)
 
@@ -219,6 +223,11 @@ class Rule:
                     not self.drop and not self.delay and count < 0:
             frames = None
 
+        if (self.frequency or self.status_delay) and \
+                    (not frames or frames == 'data'):
+            _unsupported('Frequency or TX status delay without a '
+                            'management frame selector')
+
         if frames == 'data':
             if self.signal or self.ack_only or count >= 0:
                 _unsupported('Signal, ACK loss or counting for data frames')
@@ -235,24 +244,37 @@ class Rule:
 
         if frames:
             subtype, pattern = frames
+            if self.frequency:
+                # The frequency also identifies the counter and the rule
+                # to remove when the test disables it.
+                pattern += ' freq=%d' % self.frequency
+
             pairs = self._wildcards()
-            if self.signal or (self.delay and self.drop):
+            if self.signal or (self.drop and (self.delay or self.status_delay)):
                 _unsupported('Per-frame signal or delayed drops')
             if count > 0 and len(pairs) > 1:
                 _unsupported('Sharing a counter across two directions')
-            if self.ack_only and not self.drop:
-                _unsupported('Matching an ACK without dropping it')
+            if self.ack_only and not (self.drop or self.delay):
+                _unsupported('Matching an ACK without dropping or delaying it')
+            if self.ack_only and self.status_delay:
+                _unsupported('Combining an ACK rule with a TX status delay')
             if not count:
                 return commands
 
             options = '' if self.drop else ' action=pass'
+            status_delay = self.status_delay
             if self.ack_only:
                 # hwsim tests the original frame bytes on the reverse
                 # hop. vwifi changes the sender's TX status instead.
                 pairs = [(b, a) for a, b in pairs]
-                options = ' action=drop_ack'
-            if self.delay:
+                if self.drop:
+                    options = ' action=drop_ack'
+                else:
+                    status_delay = self.delay
+            elif self.delay:
                 options += ' delay=%d' % self.delay
+            if status_delay:
+                options += ' status_delay=%d' % status_delay
 
             for a, b in pairs:
                 commands['mgmt_filter %s %s %s 0%s' %

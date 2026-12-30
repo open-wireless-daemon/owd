@@ -75,6 +75,32 @@ class ManagementRules(unittest.TestCase):
         rule.match_times = 1
         self.write.assert_called_once_with(command)
 
+    def test_frequency(self):
+        self.enterContext(patch.dict(vwifi._owners, clear=True))
+        rules = vwifi.Rules()
+        first, second = rules.create(), rules.create()
+        for rule, freq in ((first, 2417), (second, 2437)):
+            rule.prefix = 'd0'
+            rule.match = '04 09'
+            rule.match_offset = 24
+            rule.frequency = freq
+            rule.match_times = 2
+            rule.drop = True
+            rule.enabled = True
+            self.write.assert_called_with(
+                'mgmt_filter * * d0 2 24 0409 freq=%d' % freq)
+
+        state = ('mgmt_filter * * d0 2 24 0409 action=pass\n'
+                 'mgmt_filter * * d0 0 24 0409 freq=2417 action=drop\n'
+                 'mgmt_filter * * d0 1 24 0409 freq=2437 action=drop\n')
+        with patch('builtins.open', mock_open(read_data=state)):
+            self.assertEqual(first.match_times, 0)
+            self.assertEqual(second.match_times, 1)
+        first.remove()
+        self.write.assert_called_with('mgmt_filter * * d0 0 24 0409 freq=2417')
+        second.remove()
+        self.write.assert_called_with('mgmt_filter * * d0 0 24 0409 freq=2437')
+
     def test_signal_update_in_place(self):
         # Going through the default on the way to a new level would be a
         # signal change of its own, and can cross an RSSI threshold.
@@ -258,7 +284,8 @@ class ManagementRules(unittest.TestCase):
         self.assertCountEqual(written(),
                               ['filter phy1 phy0 %s 180' % t for t in types])
         for name, value in (('match', '00'), ('signal', -3000),
-                            ('match_times', 1)):
+                            ('match_times', 1), ('frequency', 2417),
+                            ('status_delay', 170)):
             bad = vwifi.Rules().create()
             bad.prefix = '08'
             bad.drop = True
@@ -302,6 +329,47 @@ class ManagementRules(unittest.TestCase):
             'mgmt_filter * phy0 b0 1 26 010000001300 action=drop_ack')
         rule.remove()
         self.write.assert_called_with('mgmt_filter * phy0 b0 0 26 010000001300')
+
+    def test_delay_return_ack(self):
+        rule = self.rule
+        rule.source = self.radio.addresses[0]
+        rule.prefix = 'd0'
+        rule.frequency = 2437
+        rule.ack_only = True
+        rule.delay = 12000
+        rule.match_times = 1
+        rule.enabled = True
+        self.write.assert_called_once_with(
+            'mgmt_filter * phy0 d0 1 freq=2437 action=pass status_delay=12000')
+        rule.remove()
+        self.write.assert_called_with('mgmt_filter * phy0 d0 0 freq=2437')
+
+    def test_delay_broadcast_status(self):
+        rule = self.rule
+        rule.prefix = 'd0'
+        with patch.object(medium, 'current', return_value=medium.FULLMAC):
+            medium.Medium().delay_broadcast_status(rule, 170, 'rad1')
+        rule.enabled = True
+        self.write.assert_called_once_with(
+            'mgmt_filter * * d0 -1 action=pass status_delay=170')
+        # A delay without an explicit action makes vwifi pass the frame.
+        # Reject a conflicting drop instead of silently delivering it.
+        with self.assertRaises(medium.Unsupported):
+            rule.drop = True
+        self.assertFalse(rule.drop)
+        self.write.assert_called_once()
+        rule.remove()
+
+        backend = Mock()
+        backend.get_radio.return_value = self.radio
+        hwsim = SimpleNamespace(Hwsim=lambda: backend)
+        rule = SimpleNamespace()
+        with patch.object(medium, 'current', return_value=medium.SOFTMAC), \
+                patch.dict(sys.modules, hwsim=hwsim):
+            medium.Medium().delay_broadcast_status(rule, 170, 'rad1')
+        backend.get_radio.assert_called_once_with('rad1')
+        self.assertEqual(vars(rule), dict(destination=self.radio.addresses[0],
+                                          delay=170))
 
     def test_delay_association(self):
         rule = self.rule

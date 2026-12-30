@@ -176,6 +176,19 @@ class Medium:
         '''The radio with this hw.conf name, e.g. "rad0".'''
         return self._backend.get_radio(name)
 
+    def delay_broadcast_status(self, rule, delay, spare_radio):
+        '''
+            Delay the TX status of a broadcast by delay milliseconds.
+            Give the name of a radio which takes no part in the exchange.
+        '''
+        if current() == FULLMAC:
+            rule.status_delay = delay
+        else:
+            # hwsim reports the status after the last copy has gone
+            # out. Delay just the copy sent to the spare radio.
+            rule.destination = self.get_radio(spare_radio).addresses[0]
+            rule.delay = delay
+
     def spoof_frame(self, radio, freq, station, frame):
         """Deliver a complete 802.11 frame without FCS to a simulated peer."""
         self._backend.spoof_frame(radio, freq, station, frame)

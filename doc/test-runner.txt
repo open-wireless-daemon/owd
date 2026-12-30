@@ -431,6 +431,8 @@ can set the signal strength or drop or delay traffic between two radios.
 Only management frames support matching by subtype and pattern. Set
 match_times to limit a rule and read it back to see how many matches are
 left. A rule without a drop or delay only counts matching frames.
+Set frequency in MHz to match management frames on one channel. The
+same rule on two different frequencies has two independent counts.
 
 A rule on data frames (prefix 08 or 88) drops or delays IPv4, ARP, IPv6
 and EAPoL between the radios, whatever the subtype of the frame. Other
@@ -440,7 +442,13 @@ a signal strength on this medium, so a rule which sets the signal of
 Beacons sets it for the two radios.
 
 For management frames with a TX status, set ack_only and drop to lose an
-ACK. As on hwsim, use the original frame's bytes and reverse the radios.
+ACK, or ack_only and delay to hold back the status after delivery.
+Use the original frame's bytes and reverse the radios for an ACK rule.
+Broadcasts have no ACK. Before enabling a rule for a broadcast, use
+medium.delay_broadcast_status(rule, milliseconds, spare_radio) to delay
+its status. Name a radio outside the exchange, e.g. 'rad1', so hwsim
+can delay that copy without delaying delivery to the peer.
+
 A finite count cannot span two separate directional rules. Unsupported
 combinations raise medium.Unsupported and the test fails.
 
