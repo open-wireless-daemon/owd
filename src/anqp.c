@@ -50,7 +50,6 @@ struct anqp_request {
 	uint32_t frequency;
 	uint8_t *frame;
 	size_t frame_len;
-	uint32_t id;
 };
 
 static void anqp_destroy(void *user_data)
@@ -150,8 +149,6 @@ static bool anqp_response_frame_event(const struct mmpdu_header *hdr,
 	if (request->anqp_cb)
 		request->anqp_cb(ANQP_SUCCESS, ptr, qrlen, request->anqp_data);
 
-	anqp_destroy(request);
-
 	return true;
 }
 
@@ -176,11 +173,6 @@ static void anqp_frame_timeout(int error, void *user_data)
 
 	if (request->anqp_cb)
 		request->anqp_cb(result, NULL, 0, request->anqp_data);
-
-	if (request->anqp_destroy)
-		request->anqp_destroy(request->anqp_data);
-
-	anqp_destroy(request);
 }
 
 static uint8_t *anqp_build_frame(const uint8_t *addr, struct scan_bss *bss,
@@ -251,13 +243,12 @@ uint32_t anqp_request(uint64_t wdev_id, const uint8_t *addr,
 
 	l_debug("Sending ANQP request to "MAC, MAC_STR(bss->addr));
 
-	request->id = frame_xchg_start(request->wdev_id, iov,
+	return frame_xchg_start(request->wdev_id, iov,
 				request->frequency, 0, 300, 0,
-				ANQP_GROUP, anqp_frame_timeout, request, NULL,
+				ANQP_GROUP, anqp_frame_timeout, request,
+				anqp_destroy,
 				&anqp_frame_prefix, anqp_response_frame_event,
 				NULL);
-
-	return request->id;
 }
 
 void anqp_cancel(uint32_t id)
