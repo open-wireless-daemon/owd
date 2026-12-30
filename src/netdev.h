@@ -170,6 +170,7 @@ int netdev_connect(struct netdev *netdev, const struct scan_bss *bss,
 				netdev_connect_cb_t cb, void *user_data);
 int netdev_disconnect(struct netdev *netdev,
 				netdev_disconnect_cb_t cb, void *user_data);
+bool netdev_cancel(struct netdev *netdev, int id);
 int netdev_reassociate(struct netdev *netdev,
 			const struct scan_bss *target_bss,
 			const struct scan_bss *orig_bss,

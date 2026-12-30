@@ -3266,7 +3266,7 @@ static void p2p_peer_disconnect(struct p2p_peer *peer)
 	if (dev->conn_netdev && dev->conn_retry_count) {
 		/* Note: in theory we need to add the P2P IEs here too */
 		if (netdev_disconnect(dev->conn_netdev, p2p_peer_disconnect_cb,
-					peer) == 0)
+					peer) > 0)
 			return;
 
 		l_error("netdev_disconnect failed");
