@@ -385,6 +385,11 @@ class TestContext(Namespace):
 			if not os.path.exists(config.vwifi.CONTROL):
 				Process(['mount', '-t', 'debugfs', 'none',
 						'/sys/kernel/debug'], check=True)
+			# Each worker owns a separate vwifi medium. Start the
+			# SAE firmware in the namespace which creates the radios.
+			if any('sae_offload' in features for features in
+						self.fullmac_features.values()):
+				self.start_service(['vwifi-sae'])
 		else:
 			args = ['hwsim']
 

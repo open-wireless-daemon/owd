@@ -27,6 +27,17 @@ let
     inherit pkgs;
     hostapdConfig = builtins.path { path = "${owdSrc}/doc/hostapd.config"; };
   };
+  vwifi = import ./vwifi.nix { inherit pkgs; inherit (kernels) kernel; };
+  # Use the peer's hostap checkout for the station-side SAE implementation.
+  firmware = pkgs.stdenv.mkDerivation {
+    name = "vwifi-sae";
+    inherit (vwifi) src;
+    buildInputs = [ pkgs.openssl ];
+    makeFlags = [ "-C" "sae" "HOSTAP=${peers.src}" ];
+    installPhase = ''
+      install -Dm755 sae/vwifi-sae "$out/bin/vwifi-sae"
+    '';
+  };
   dhcp = import ./dhcp.nix { inherit pkgs; };
   phonesim = pkgs.writeShellScriptBin "phonesim" ''
     export QT_QPA_PLATFORM=offscreen
@@ -41,7 +52,7 @@ let
       packages.ell packages.owd
     ] ++ lib.optionals integration [
       peers ofono phonesim haveged iw dhcp radvd iputils nettools
-    ];
+    ] ++ lib.optional fullmac firmware;
     pathsToLink = [ "/bin" "/sbin" ];
   };
   scope = lib.optionalString integration
@@ -78,8 +89,7 @@ let
       boot.kernelPackages = pkgs.linuxPackagesFor kernels.kernel;
       boot.extraModulePackages = lib.optional fixChannelSwitch
         (import ./mac80211.nix { inherit pkgs; inherit (kernels) kernel; })
-        ++ lib.optional fullmac
-        (import ./vwifi.nix { inherit pkgs; inherit (kernels) kernel; });
+        ++ lib.optional fullmac vwifi;
       boot.kernelParams = lib.optional integration "rcupdate.rcu_expedited=1";
       boot.kernelModules = [
         "af_alg" "algif_hash" "algif_skcipher" "algif_aead"
