@@ -2844,6 +2844,10 @@ bool eapol_start(struct eapol_sm *sm)
 	if (sm->handshake->settings_8021x) {
 		_auto_(l_free) char *network_id = NULL;
 
+		/* A firmware roam restarts EAP on the same state machine. */
+		if (sm->eap)
+			eap_free(sm->eap);
+
 		sm->eap = eap_new(eapol_eap_msg_cb, eapol_eap_complete_cb, sm);
 
 		if (!sm->eap)
