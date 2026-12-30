@@ -681,7 +681,7 @@ class Device(IWDDBusAbstract):
         else:
             self._ap.scan()
 
-    def disconnect(self):
+    def disconnect(self, wait=True):
         '''Disconnect from the network
 
            Possible exception: BusyEx
@@ -692,7 +692,8 @@ class Device(IWDDBusAbstract):
                                reply_handler=self._success,
                                error_handler=self._failure)
 
-        self._wait_for_async_op()
+        if wait:
+            self._wait_for_async_op()
 
     def _scan_and_wait(self, full_scan = False):
         condition = 'not obj.scanning'
@@ -776,11 +777,12 @@ class Device(IWDDBusAbstract):
         return ctx.non_block_wait(wait_for_network, 30, self, network, scan_if_needed, full_scan,
                                     exception=Exception("Network %s not found" % network))
 
-    def wps_push_button(self):
+    def wps_push_button(self, wait=True):
         self._wps_manager.PushButton(dbus_interface=IWD_WSC_INTERFACE,
                                      reply_handler=self._success,
                                      error_handler=self._failure)
-        self._wait_for_async_op()
+        if wait:
+            self._wait_for_async_op()
 
     def wps_generate_pin(self):
         return self._wps_manager.GeneratePin()
@@ -789,11 +791,12 @@ class Device(IWDDBusAbstract):
         self._wps_manager.StartPin(pin, reply_handler=self._success,
                                         error_handler=self._failure)
 
-    def wps_cancel(self):
+    def wps_cancel(self, wait=True):
         self._wps_manager.Cancel(dbus_interface=IWD_WSC_INTERFACE,
                                  reply_handler=self._success,
                                  error_handler=self._failure)
-        self._wait_for_async_op()
+        if wait:
+            self._wait_for_async_op()
 
     def register_signal_agent(self, signal_agent, levels):
         self._station.RegisterSignalLevelAgent(signal_agent.path,
