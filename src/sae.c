@@ -95,8 +95,6 @@ struct sae_sm {
 	sae_tx_associate_func_t tx_assoc;
 	void *user_data;
 	enum crypto_sae sae_type;
-
-	bool force_default_group : 1;
 };
 
 static enum mmpdu_status_code sae_status_code(struct sae_sm *sm)
@@ -161,7 +159,7 @@ static int sae_choose_next_group(struct sae_sm *sm)
 		 * already passed 19 (due to a retry) we will exhaust all other
 		 * groups and should fail.
 		 */
-		if (sm->force_default_group && group != 19)
+		if (sm->handshake->force_default_ecc_group && group != 19)
 			continue;
 
 		/* Ensure the PT was derived for this group */
@@ -1542,7 +1540,6 @@ struct auth_proto *sae_sm_new(struct handshake_state *hs,
 	sm->user_data = user_data;
 	sm->handshake = hs;
 	sm->state = SAE_STATE_NOTHING;
-	sm->force_default_group = hs->force_default_ecc_group;
 
 	sm->ap.start = sae_start;
 	sm->ap.free = sae_free;
@@ -1570,16 +1567,6 @@ bool sae_sm_force_hunt_and_peck(struct auth_proto *ap)
 
 	sae_debug("Forcing SAE Hunting and Pecking");
 	sm->sae_type = CRYPTO_SAE_LOOPING;
-
-	return true;
-}
-
-bool sae_sm_force_default_group(struct auth_proto *ap)
-{
-	struct sae_sm *sm = l_container_of(ap, struct sae_sm, ap);
-
-	sae_debug("Forcing Default Group");
-	sm->force_default_group = true;
 
 	return true;
 }
