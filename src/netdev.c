@@ -144,6 +144,7 @@ struct netdev {
 	struct l_timeout *sa_query_timeout;
 	struct l_timeout *sa_query_delay;
 	struct l_timeout *group_handshake_timeout;
+	struct l_timeout *disconnect_timeout;
 	uint16_t sa_query_id;
 	int8_t rssi_levels[16];
 	uint8_t rssi_levels_num;
@@ -191,6 +192,8 @@ struct netdev {
 	bool ignore_connect_event : 1;
 	bool expect_connect_failure : 1;
 	bool aborting : 1;
+	bool disconnect_wait_event : 1;
+	bool disconnect_by_sme : 1;
 	bool events_ready : 1;
 	bool retry_auth : 1;
 	bool in_reassoc : 1;
@@ -931,6 +934,9 @@ static void netdev_connect_free(struct netdev *netdev)
 		/* Its callback can no longer be called */
 		netdev->disconnect_cb = NULL;
 		netdev->disconnect_id = 0;
+		netdev->disconnect_wait_event = false;
+		netdev->disconnect_by_sme = false;
+		netdev->aborting = false;
 	}
 
 	if (netdev->get_oci_cmd_id) {
@@ -1028,28 +1034,99 @@ static void netdev_disconnected(struct netdev *netdev,
 		event_filter(netdev, event, &status_or_reason, event_data);
 }
 
-static void netdev_disconnect_by_sme_cb(struct l_genl_msg *msg, void *user_data)
+/*
+ * Completes a disconnect which netdev_disconnect() or
+ * netdev_disconnect_by_sme() started, once the kernel has both answered
+ * the command and reported the disconnect.
+ */
+static void netdev_disconnect_done(struct netdev *netdev, bool success)
+{
+	netdev_disconnect_cb_t cb;
+	void *data;
+
+	l_timeout_remove(netdev->disconnect_timeout);
+	netdev->disconnect_timeout = NULL;
+	netdev->disconnect_wait_event = false;
+
+	if (netdev->disconnect_by_sme) {
+		netdev->disconnect_by_sme = false;
+		netdev_disconnected(netdev, netdev->result,
+					NETDEV_EVENT_DISCONNECT_BY_SME,
+					netdev->last_code);
+		return;
+	}
+
+	cb = netdev->disconnect_cb;
+	data = netdev->user_data;
+
+	netdev->aborting = false;
+	netdev->disconnect_cb = NULL;
+	netdev->disconnect_id = 0;
+	netdev->user_data = NULL;
+
+	if (cb)
+		cb(netdev, success, data);
+}
+
+static void netdev_disconnect_timeout(struct l_timeout *timeout,
+							void *user_data)
 {
 	struct netdev *netdev = user_data;
 
+	l_warn("No disconnect event for %s", netdev->name);
+
+	netdev_disconnect_done(netdev, true);
+}
+
+static void netdev_cmd_disconnect_cb(struct l_genl_msg *msg, void *user_data)
+{
+	struct netdev *netdev = user_data;
+	bool success = l_genl_msg_get_error(msg) >= 0;
+
 	netdev->disconnect_cmd_id = 0;
-	netdev_disconnected(netdev, netdev->result,
-			NETDEV_EVENT_DISCONNECT_BY_SME, netdev->last_code);
+
+	/*
+	 * A successful reply only means that the kernel has accepted the
+	 * request.  cfg80211 keeps the old connection until it has
+	 * processed its own disconnect event, and until then rejects a
+	 * CONNECT with -EALREADY.  Those who are waiting for this
+	 * disconnect may connect again right away, so wait for the event
+	 * too.  The event is multicast and can be lost, so do not wait for
+	 * it forever.
+	 */
+	if (success && netdev->disconnect_wait_event) {
+		netdev->disconnect_timeout = l_timeout_create(1,
+						netdev_disconnect_timeout,
+						netdev, NULL);
+		return;
+	}
+
+	netdev_disconnect_done(netdev, success);
 }
 
 static void netdev_disconnect_by_sme(struct netdev *netdev,
 					enum netdev_result result,
 					uint16_t reason_code)
 {
-	struct l_genl_msg *msg = nl80211_build_disconnect(netdev->index,
-								reason_code);
+	struct l_genl_msg *msg;
+
+	/* One disconnect is enough, and it has its own completion */
+	if (netdev->disconnect_cmd_id || netdev->disconnect_wait_event)
+		return;
+
+	msg = nl80211_build_disconnect(netdev->index, reason_code);
 
 	netdev->result = result;
 	netdev->last_code = reason_code;
 
 	netdev->disconnect_cmd_id = l_genl_family_send(nl80211, msg,
-						netdev_disconnect_by_sme_cb,
+						netdev_cmd_disconnect_cb,
 						netdev, NULL);
+	if (!netdev->disconnect_cmd_id)
+		return;
+
+	netdev->disconnect_by_sme = true;
+	netdev->disconnect_wait_event = netdev->connected;
 }
 
 static void netdev_free(void *data)
@@ -1074,9 +1151,16 @@ static void netdev_free(void *data)
 	if (netdev->connected || netdev->connect_cmd_id || netdev->work.id)
 		netdev_connect_free(netdev);
 
-	if (netdev->disconnect_cmd_id) {
-		l_genl_family_cancel(nl80211, netdev->disconnect_cmd_id);
+	if (netdev->disconnect_cmd_id || netdev->disconnect_wait_event) {
+		if (netdev->disconnect_cmd_id)
+			l_genl_family_cancel(nl80211,
+						netdev->disconnect_cmd_id);
+
 		netdev->disconnect_cmd_id = 0;
+		l_timeout_remove(netdev->disconnect_timeout);
+		netdev->disconnect_timeout = NULL;
+		netdev->disconnect_wait_event = false;
+		netdev->disconnect_by_sme = false;
 
 		if (netdev->disconnect_cb)
 			netdev->disconnect_cb(netdev, true, netdev->user_data);
@@ -1319,6 +1403,16 @@ static void netdev_disconnect_event(struct l_genl_msg *msg,
 
 	l_debug("");
 
+	/* The event of a disconnect we asked for, see the command reply */
+	if (netdev->disconnect_wait_event) {
+		netdev->disconnect_wait_event = false;
+
+		if (!netdev->disconnect_cmd_id)
+			netdev_disconnect_done(netdev, true);
+
+		return;
+	}
+
 	if (!netdev->connected || netdev->disconnect_cmd_id > 0)
 		return;
 
@@ -1358,35 +1452,6 @@ static void netdev_disconnect_event(struct l_genl_msg *msg,
 
 	netdev_disconnected(netdev, NETDEV_RESULT_DISCONNECTED,
 				event, reason_code);
-}
-
-static void netdev_cmd_disconnect_cb(struct l_genl_msg *msg, void *user_data)
-{
-	struct netdev *netdev = user_data;
-	void *disconnect_data;
-	netdev_disconnect_cb_t disconnect_cb;
-	bool r;
-
-	netdev->disconnect_cmd_id = 0;
-	netdev->aborting = false;
-
-	if (!netdev->disconnect_cb) {
-		netdev->user_data = NULL;
-		return;
-	}
-
-	disconnect_data = netdev->user_data;
-	disconnect_cb = netdev->disconnect_cb;
-	netdev->user_data = NULL;
-	netdev->disconnect_cb = NULL;
-	netdev->disconnect_id = 0;
-
-	if (l_genl_msg_get_error(msg) < 0)
-		r = false;
-	else
-		r = true;
-
-	disconnect_cb(netdev, r, disconnect_data);
 }
 
 static void netdev_ft_deauth_cb(struct l_genl_msg *msg, void *user_data)
@@ -4396,6 +4461,13 @@ int netdev_connect(struct netdev *netdev, const struct scan_bss *bss,
 			netdev->type != NL80211_IFTYPE_P2P_CLIENT)
 		return -ENOTSUP;
 
+	/*
+	 * A disconnect is still to complete.  Its callback shares user_data
+	 * with the connection, and the kernel may still have the old one.
+	 */
+	if (netdev->aborting)
+		return -EINPROGRESS;
+
 	if (netdev->connected || netdev->connect_cmd_id || netdev->work.id)
 		return -EISCONN;
 
@@ -4459,6 +4531,8 @@ int netdev_disconnect(struct netdev *netdev,
 	struct l_genl_msg *disconnect;
 	l_genl_msg_func_t callback = netdev_cmd_disconnect_cb;
 	bool send_disconnect = true;
+	/* cfg80211 reports the end of an established connection */
+	bool wait_for_event = netdev->operational;
 	bool deauth = false;
 	uint8_t aa[6];
 
@@ -4469,7 +4543,7 @@ int netdev_disconnect(struct netdev *netdev,
 			netdev->type != NL80211_IFTYPE_P2P_CLIENT)
 		return -ENOTSUP;
 
-	if (netdev->disconnect_cmd_id)
+	if (netdev->disconnect_cmd_id || netdev->disconnect_wait_event)
 		return -EINPROGRESS;
 
 	if (!netdev->operational && (netdev->work.id || netdev->in_ft)) {
@@ -4523,6 +4597,8 @@ int netdev_disconnect(struct netdev *netdev,
 		netdev->disconnect_cb = cb;
 		netdev->user_data = user_data;
 		netdev->aborting = true;
+		netdev->disconnect_by_sme = false;
+		netdev->disconnect_wait_event = wait_for_event;
 	} else if (cb) {
 		netdev->disconnect_cb = cb;
 		netdev->user_data = user_data;
