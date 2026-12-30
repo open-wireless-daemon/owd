@@ -3478,6 +3478,14 @@ static void station_event_roamed(struct station *station, struct scan_bss *new)
 
 	l_queue_insert(station->bss_list, new, scan_bss_rank_compare, NULL);
 
+	/*
+	 * The property change sent on entering FW_ROAMING preceded the
+	 * scan which found the new BSS
+	 */
+	l_dbus_property_changed(dbus_get_bus(),
+				netdev_get_path(station->netdev),
+				IWD_STATION_INTERFACE, "ConnectedAccessPoint");
+
 	station_roamed(station);
 }
 
