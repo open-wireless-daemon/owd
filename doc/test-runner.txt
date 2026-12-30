@@ -402,6 +402,95 @@ For more information on Python unit test framework refer to the following page:
 
 	http://pyunit.sourceforge.net/pyunit.html
 
+SoftMAC and FullMAC radios
+--------------------------
+
+The autotests run on one of two kinds of simulated radio, chosen with
+--medium:
+
+	softmac		mac80211_hwsim, the default. IWD sends its own
+			Authentication and Association frames.
+
+	fullmac		vwifi (https://github.com/open-wireless-daemon/vwifi).
+			The driver authenticates and associates by itself
+			when IWD issues a Connect command, as the firmware
+			of most USB and SDIO adapters does. The module has
+			to be loaded with station=0 beforehand.
+
+A test should not care which of the two it runs on. It reaches the radios
+through the Medium class of autotests/util/medium.py:
+
+	medium = Medium()
+	rule = medium.rules.create()
+	rule.source = medium.get_radio('rad0').addresses[0]
+	rule.signal = -8000
+	rule.enabled = True
+
+Rules have the properties of the hwsim rules. With fullmac radios a rule
+can set the signal strength or drop or delay traffic between two radios.
+Only management frames support matching by subtype and pattern. Set
+match_times to limit a rule and read it back to see how many matches are
+left. A rule without a drop or delay only counts matching frames.
+
+A rule on data frames (prefix 08 or 88) drops or delays IPv4, ARP, IPv6
+and EAPoL between the radios, whatever the subtype of the frame. Other
+protocols pass. Two rules for the same frames cannot be combined if one
+of them has a count. Only scan results and RSSI reports have
+a signal strength on this medium, so a rule which sets the signal of
+Beacons sets it for the two radios.
+
+For management frames with a TX status, set ack_only and drop to lose an
+ACK. As on hwsim, use the original frame's bytes and reverse the radios.
+A finite count cannot span two separate directional rules. Unsupported
+combinations raise medium.Unsupported and the test fails.
+
+A test which truly depends on one kind of radio says so, with the reason:
+
+	from medium import softmac_only, fullmac_only
+
+	@softmac_only('A FullMAC AP handles authentication internally')
+	def test_rejection_frames(self):
+
+softmac_only and fullmac_only go on a test method or on a TestCase class.
+On the other medium such a test is not skipped: it is left out, and it does
+not appear in the results. A module left without any test is not run.
+A test whose marks name both media could run on neither, whether they are
+on the method, on its class or on a base class. It fails on both, saying
+that it is unreachable.
+
+Medium.spoof_frame(radio, freq, station, frame) delivers an existing
+802.11 test frame without the FCS to a simulated peer. Give the sending
+radio, the frequency in MHz and the receiving station's address. The
+disassociation, deauthentication and EAPoL helpers use the same method
+on both media.
+
+Radios are created once for each test module. A module whose fullmac
+radios need certain firmware features names them at the top, by their
+hw.conf names:
+
+	FULLMAC_FEATURES = { 'rad2': ('fw_roam', 'psk_offload') }
+
+	@fullmac_only('The firmware does the handshake and the transition')
+	class Test(unittest.TestCase):
+
+The "add" command of vwifi accepts fw_roam, psk_offload, 1x_offload,
+sae_offload, ap_mlme, unprot_mlme and pkt_loss. Use unprot_mlme on the
+station to exercise IWD's handling of unprotected disconnect events,
+and pkt_loss to have it report a run of lost packets. For sae_offload
+the runner starts vwifi-sae, the userspace half of the simulated
+firmware, which is built from the vwifi sources and has to be in PATH.
+Medium.firmware_roam(station, bssid)
+makes a radio with fw_roam move to another AP by itself.
+Its handshake_delay argument holds back the first frames of the new AP,
+which start the 4-way handshake or, on an 802.1X network, EAP. Without a
+number they are never sent.
+
+An AP cannot tell whether IWD or the firmware answered it. StationEvents
+in station_events.py reports the kernel's events for an interface, among
+them the port authorization which only a firmware handshake produces and
+the TX status which only IWD's own frames produce. Start it before IWD
+and call watch() after the first scan.
+
 Using hardware passthrough
 ---------------------------
 
