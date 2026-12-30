@@ -97,6 +97,7 @@ struct station {
 	struct l_queue *hidden_bss_list_sorted;
 	struct l_hashmap *networks;
 	struct l_queue *networks_sorted;
+	int disconnect_id;
 	struct l_dbus_message *connect_pending;
 	struct l_dbus_message *hidden_pending;
 	struct l_dbus_message *disconnect_pending;
@@ -2271,6 +2272,21 @@ static bool station_can_fast_transition(struct station *station,
 	return true;
 }
 
+/*
+ * Remembers the disconnect so that station_free() can withdraw the
+ * callback.  netdev ignores an identifier whose callback has run.
+ */
+static int station_netdev_disconnect(struct station *station,
+					netdev_disconnect_cb_t cb)
+{
+	int id = netdev_disconnect(station->netdev, cb, station);
+
+	if (id > 0)
+		station->disconnect_id = id;
+
+	return id;
+}
+
 static void station_netconfig_failed(struct station *station)
 {
 	if (station->connect_pending) {
@@ -2345,9 +2361,8 @@ static void station_netconfig_event_handler(enum netconfig_event event,
 		network_blacklist_add(station->connected_network,
 						station->connected_bss);
 
-		r = netdev_disconnect(station->netdev, station_disconnect_cb,
-								station);
-		if (!r)
+		r = station_netdev_disconnect(station, station_disconnect_cb);
+		if (r > 0)
 			station->retry_after_disconnect = true;
 		else if (r != -EINPROGRESS)
 			station_netconfig_failed(station);
@@ -4053,8 +4068,8 @@ static void station_disconnect_onconnect(struct station *station,
 					struct scan_bss *bss,
 					struct l_dbus_message *message)
 {
-	if (netdev_disconnect(station->netdev, station_disconnect_onconnect_cb,
-								station) < 0) {
+	if (station_netdev_disconnect(station,
+					station_disconnect_onconnect_cb) < 0) {
 		l_dbus_send(dbus_get_bus(),
 					dbus_error_from_errno(-EIO, message));
 		return;
@@ -4325,8 +4340,7 @@ static void station_reconnect(struct station *station)
 	 */
 	station_enter_state(station, STATION_STATE_ROAMING);
 
-	netdev_disconnect(station->netdev, station_disconnect_reconnect_cb,
-				station);
+	station_netdev_disconnect(station, station_disconnect_reconnect_cb);
 }
 
 int station_disconnect(struct station *station)
@@ -4356,8 +4370,7 @@ int station_disconnect(struct station *station)
 		return 0;
 	}
 
-	if (netdev_disconnect(station->netdev,
-					station_disconnect_cb, station) < 0)
+	if (station_netdev_disconnect(station, station_disconnect_cb) < 0)
 		return -EIO;
 
 	return 0;
@@ -5291,6 +5304,13 @@ static void station_free(struct station *station)
 
 	if (!l_queue_remove(station_list, station))
 		return;
+
+	/*
+	 * netdev outlives the station when the interface goes down, and
+	 * calls the callbacks of a pending disconnect after the watches
+	 * when it is removed.
+	 */
+	netdev_cancel(station->netdev, station->disconnect_id);
 
 	l_dbus_object_remove_interface(dbus_get_bus(),
 					netdev_get_path(station->netdev),
