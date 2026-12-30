@@ -478,11 +478,11 @@ class Device(IWDDBusAbstract):
     @property
     def _wps_manager(self):
         if self._wps_manager_if is None:
-            _wps_manager_if =\
+            self._wps_manager_if =\
                 dbus.Interface(self._bus.get_object(IWD_SERVICE,
                                                     self.device_path),
                                IWD_WSC_INTERFACE)
-        return _wps_manager_if
+        return self._wps_manager_if
 
     @property
     def _station(self):
