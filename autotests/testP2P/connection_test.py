@@ -147,7 +147,9 @@ class Test(unittest.TestCase):
             wd.wait_for_object_condition(wpas, 'len(obj.p2p_clients) == 0', max_wait=3)
         else:
             wd.wait_for_object_condition(wpas, 'obj.p2p_group is None', max_wait=15)
-        self.assertEqual(peer.connected, False)
+        # The peer's PropertiesChanged and the wpa_supplicant event can
+        # arrive in either order.
+        wd.wait_for_object_condition(peer, 'not obj.connected', max_wait=3)
 
     def setUp(self):
         self.p2p = None
