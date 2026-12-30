@@ -55,6 +55,11 @@ class Test(unittest.TestCase):
         testutil.test_iface_operstate()
         testutil.test_ifaces_connected(device.name, hapd.ifname)
 
+        # The AP also offers WPA-EAP. Make sure the second connection
+        # used the keys of the first: 4 is FILS shared key authentication.
+        status = hapd.sta_status(device.address)
+        self.assertEqual(status['auth_alg'], '4')
+
         #
         # TODO: If this is failing its likely due to an older hostapd version
         #       not containing commit 7ee814201b72
