@@ -1052,24 +1052,30 @@ static size_t p2p_group_write_p2p_ie(struct p2p_device *dev,
 
 	case MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE:
 	{
-		L_AUTO_FREE_VAR(uint8_t *, tmp) = NULL;
 		struct p2p_probe_resp info = {};
-		const struct mmpdu_probe_request *req =
-			mmpdu_body(client_frame);
-		size_t req_ies_len = (void *) client_frame + client_frame_len -
-			(void *) req->ies;
-		ssize_t req_p2p_data_size;
 
 		/*
 		 * Wi-Fi P2P Technical Specification v1.7 Section 3.2.2:
 		 * "A P2P Group Owner shall not include a P2P IE in the Probe
 		 * Response frame if the received Probe Request frame does
 		 * not contain a P2P IE."
+		 *
+		 * There is no request when building the template for a
+		 * driver with Probe Response offload.
 		 */
-		tmp = ie_tlv_extract_p2p_payload(req->ies, req_ies_len,
+		if (client_frame) {
+			L_AUTO_FREE_VAR(uint8_t *, tmp) = NULL;
+			const struct mmpdu_probe_request *req =
+				mmpdu_body(client_frame);
+			size_t req_ies_len = (void *) client_frame +
+					client_frame_len - (void *) req->ies;
+			ssize_t req_p2p_data_size;
+
+			tmp = ie_tlv_extract_p2p_payload(req->ies, req_ies_len,
 							&req_p2p_data_size);
-		if (!tmp)
-			return 0;
+			if (!tmp)
+				return 0;
+		}
 
 		info.capability = dev->capability;
 		info.device_info = dev->device_info;
