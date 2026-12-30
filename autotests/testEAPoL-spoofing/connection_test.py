@@ -8,18 +8,16 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from hwsim import Hwsim
 from hostapd import HostapdCLI
-
-from time import sleep
+from medium import Medium
 
 class Test(unittest.TestCase):
 
     def test_connection_success(self):
-        hwsim = Hwsim()
+        medium = Medium()
 
         hostapd = HostapdCLI(config='ssidCCMP.conf')
-        radio = hwsim.get_radio('rad0')
+        radio = medium.get_radio('rad0')
 
         wd = IWD()
 
@@ -41,15 +39,13 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.connected'
         wd.wait_for_object_condition(device, condition)
 
-        # Ensure IWD is not scanning. This causes problems with mac80211_hwsim
-        # where CMD_FRAME will fail during a scan. This is due to the frame not
-        # having the same frequency as the radio (since hwsim is off-channel)
+        # Wait for the station to return to the operating channel.
         if device.scanning:
             condition = 'not obj.scanning'
             wd.wait_for_object_condition(device, condition)
 
-        hwsim.spoof_eap_fail(radio, hostapd.frequency, device.address)
-        hwsim.spoof_invalid_ptk_1_of_4(radio, hostapd.frequency, device.address)
+        medium.spoof_eap_fail(radio, hostapd.frequency, device.address)
+        medium.spoof_invalid_ptk_1_of_4(radio, hostapd.frequency, device.address)
 
         with self.assertRaises(TimeoutError):
             condition = 'obj.state == DeviceState.disconnected'

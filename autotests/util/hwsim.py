@@ -6,11 +6,6 @@ from collections.abc import Mapping
 from weakref import WeakValueDictionary
 from abc import ABCMeta, abstractmethod
 from enum import Enum
-from scapy.all import *
-try:
-    from scapy.contrib.wpa_eapol import WPA_key
-except:
-    from scapy.layers.eap import EAPOL_KEY
 
 import iwd
 from config import ctx
@@ -406,66 +401,6 @@ class Hwsim(iwd.AsyncOpAbstract):
     @property
     def object_manager(self):
         return self._object_manager_if
-
-    def spoof_disassociate(self, radio, freq, station):
-        '''
-            Send a spoofed disassociate frame to a station
-        '''
-        frame = Dot11()/Dot11Disas(reason=7)
-        frame[Dot11].addr1 = station
-        frame[Dot11].addr2 = radio.addresses[0]
-        frame[Dot11].addr3 = radio.addresses[0]
-
-        self.spoof_frame(radio, freq, station, raw(frame))
-
-    def spoof_deauthenticate(self, radio, freq, station):
-        '''
-            Send a spoofed deauthenticate frame to a station
-        '''
-        frame = Dot11()/Dot11Deauth(reason=6)
-        frame[Dot11].addr1 = station
-        frame[Dot11].addr2 = radio.addresses[0]
-        frame[Dot11].addr3 = radio.addresses[0]
-
-        self.spoof_frame(radio, freq, station, raw(frame))
-
-    def spoof_eap_fail(self, radio, freq, station):
-        '''
-            Send a spoofed EAP-Failure frame to a station
-        '''
-        frame = Dot11(type="Data", subtype=0)
-        frame[Dot11].addr1 = station
-        frame[Dot11].addr2 = radio.addresses[0]
-        frame[Dot11].addr3 = radio.addresses[0]
-        frame /= LLC()/SNAP()/EAPOL( version="802.1X-2001" )
-        frame /= EAP( code="Failure" )
-
-        self.spoof_frame(radio, freq, station, raw(frame))
-
-    def spoof_invalid_ptk_1_of_4(self, radio, freq, station):
-        '''
-            Send a spoofed PTK 1/4 frame to a station
-        '''
-        frame = Dot11(type="Data", subtype=0)
-        frame[Dot11].addr1 = station
-        frame[Dot11].addr2 = radio.addresses[0]
-        frame[Dot11].addr3 = radio.addresses[0]
-
-        # NOTE: Expected key_info is 0x008a, with the install flag
-        # this becomes 0x00ca.
-        try:
-            eapol = WPA_key( descriptor_type = 2,
-                            key_info = 0x00ca, # Includes an invalid install flag!
-                            replay_counter = struct.pack(">Q", 100))
-        except:
-            eapol = EAPOL_KEY( key_descriptor_type = 2,
-                            install = 1,
-                            key_ack = 1,
-                            key_replay_counter = 1)
-        frame /= LLC()/SNAP()/EAPOL(version="802.1X-2004", type="EAPOL-Key")
-        frame /= eapol
-
-        self.spoof_frame(radio, freq, station, raw(frame))
 
     def spoof_frame(self, radio, freq, station, frame):
         '''
