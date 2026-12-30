@@ -8,12 +8,22 @@ import iwd
 from iwd import IWD
 from iwd import PSKAgent
 from iwd import NetworkType
-from medium import Medium
+from medium import Medium, current, SOFTMAC
 from hostapd import HostapdCLI
 import testutil
 
 class Test(unittest.TestCase):
-    def validate_connection(self, wd, over_ds=False, pkt_loss=False):
+    def check_transition(self, hapd, device, ft):
+        # The APs offer WPA-PSK next to FT-PSK, and a roam without Fast
+        # Transition looks the same from the station's side
+        status = hapd.sta_status(device.address)
+
+        self.assertEqual(status['AKMSuiteSelector'],
+                            '00-0f-ac-4' if ft else '00-0f-ac-2')
+        # 2 is Fast BSS Transition, 0 is Open System
+        self.assertEqual(status['auth_alg'], '2' if ft else '0')
+
+    def validate_connection(self, wd, ft, over_ds=False, pkt_loss=False):
         device = wd.list_devices(1)[0]
 
         ordered_network = device.get_ordered_network('TestFT', full_scan=True)
@@ -32,6 +42,10 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(device, condition)
 
         self.bss_hostapd[0].wait_for_event('AP-STA-CONNECTED %s' % device.address)
+
+        status = self.bss_hostapd[0].sta_status(device.address)
+        self.assertEqual(status['AKMSuiteSelector'],
+                            '00-0f-ac-4' if ft else '00-0f-ac-2')
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[0].ifname, device.name)
@@ -62,6 +76,7 @@ class Test(unittest.TestCase):
             self.rule2.enabled = False
 
         self.bss_hostapd[1].wait_for_event('AP-STA-CONNECTED %s' % device.address)
+        self.check_transition(self.bss_hostapd[1], device, ft)
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[1].ifname, device.name)
@@ -78,6 +93,7 @@ class Test(unittest.TestCase):
         wd.wait_for_object_change(device, from_condition, to_condition)
 
         self.bss_hostapd[0].wait_for_event('AP-STA-CONNECTED %s' % device.address)
+        self.check_transition(self.bss_hostapd[0], device, ft)
 
         testutil.test_iface_operstate(device.name)
         testutil.test_ifaces_connected(self.bss_hostapd[0].ifname, device.name)
@@ -88,7 +104,7 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(device, condition)
 
     def test_ft_psk(self):
-        self.validate_connection(self.wd)
+        self.validate_connection(self.wd, ft=True)
 
     def test_ft_psk_over_ds(self):
         self.bss_hostapd[0].set_value('ft_over_ds', '1')
@@ -99,7 +115,7 @@ class Test(unittest.TestCase):
         self.bss_hostapd[1].reload()
         self.bss_hostapd[1].wait_for_event("AP-ENABLED")
 
-        self.validate_connection(self.wd, over_ds=True)
+        self.validate_connection(self.wd, ft=True, over_ds=True)
 
     def test_reassociate_psk(self):
         self.bss_hostapd[0].set_value('wpa_key_mgmt', 'WPA-PSK')
@@ -110,10 +126,13 @@ class Test(unittest.TestCase):
         self.bss_hostapd[1].reload()
         self.bss_hostapd[1].wait_for_event("AP-ENABLED")
 
-        self.validate_connection(self.wd)
+        self.validate_connection(self.wd, ft=False)
 
     def test_roam_packet_loss(self):
-        self.validate_connection(self.wd, pkt_loss=True)
+        # A FullMAC station without handshake offload roams without
+        # Fast Transition
+        self.validate_connection(self.wd, ft=current() == SOFTMAC,
+                                    pkt_loss=True)
 
     def tearDown(self):
         os.system('ip link set "' + self.bss_hostapd[0].ifname + '" down')

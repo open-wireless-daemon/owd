@@ -43,6 +43,18 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.connected'
         self.wd.wait_for_object_condition(device, condition)
 
+    def wait_for_roam(self, device):
+        # Fast Transition where the station can, a reassociation where
+        # it cannot. Either way it has to end up on the other AP.
+        from_condition = 'obj.state == DeviceState.roaming'
+        to_condition = 'obj.state == DeviceState.connected'
+        self.wd.wait_for_object_change(device, from_condition, to_condition)
+
+        self.bss_hostapd[1].wait_for_event('AP-STA-CONNECTED %s' %
+                                            device.address)
+        # Leave only what happens after the roam for the caller
+        device.wait_for_event("connected")
+
     def test_set_affinity(self):
         device = self.wd.list_devices(1)[0]
 
@@ -126,9 +138,7 @@ class Test(unittest.TestCase):
         # setting here should get cleared after connecting
         client.set([device.connected_bss])
 
-        device.wait_for_event("ft-authenticating")
-        device.wait_for_event("associating")
-        device.wait_for_event("connected")
+        self.wait_for_roam(device)
 
         # Affinity should be reset, and IWD should be trying to roam
         device.wait_for_event("roam-scan-triggered")
@@ -155,9 +165,7 @@ class Test(unittest.TestCase):
 
         device.wait_for_event("roam-scan-triggered")
 
-        device.wait_for_event("ft-authenticating")
-        device.wait_for_event("associating")
-        device.wait_for_event("connected")
+        self.wait_for_roam(device)
 
         self.assertEqual(device.affinities, [])
 
