@@ -12,6 +12,8 @@ from medium import Medium, softmac_only, current, SOFTMAC
 from hostapd import HostapdCLI
 import testutil
 
+FULLMAC_FEATURES = { 'rad3': 'pkt_loss' }
+
 class Test(unittest.TestCase):
     def check_transition(self, hapd, device, ft):
         # The APs offer WPA-PSK next to FT-PSK, and a roam without Fast
@@ -179,6 +181,9 @@ class Test(unittest.TestCase):
 
         cls.rule1 = medium.rules.create()
         cls.rule1.source = rad3.addresses[0]
+        # Only on the way to the first AP, or the handshake with the
+        # second would be lost as well
+        cls.rule1.destination = rad0.addresses[0]
         cls.rule1.prefix = '08'
         cls.rule1.drop = True
 

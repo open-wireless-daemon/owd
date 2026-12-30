@@ -11,6 +11,9 @@ from iwd import IWD
 import testutil
 
 
+FULLMAC_FEATURES = { 'rad2': 'pkt_loss' }
+
+
 class Test(unittest.TestCase):
     def test_pending_report_on_retry(self):
         address = '192.0.2.10'
