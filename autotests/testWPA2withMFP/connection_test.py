@@ -45,13 +45,13 @@ class Test(unittest.TestCase):
         self.validate_connection_success(self.wd, 'AES-128-CMAC')
 
     def test_gmac(self):
-        self.validate_connection_success(self.wd, 'BIP-128-GMAC')
+        self.validate_connection_success(self.wd, 'BIP-GMAC-128')
 
     def test_gmac_256(self):
-        self.validate_connection_success(self.wd, 'BIP-256-GMAC')
+        self.validate_connection_success(self.wd, 'BIP-GMAC-256')
 
     def test_cmac_256(self):
-        self.validate_connection_success(self.wd, 'BIP-256-CMAC')
+        self.validate_connection_success(self.wd, 'BIP-CMAC-256')
 
     def setUp(self):
         self.wd = IWD(True)
