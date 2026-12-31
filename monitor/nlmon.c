@@ -2056,6 +2056,11 @@ static void print_fils_indication(unsigned int level,
 {
 	const uint8_t *bytes = data;
 
+	if (size < 2) {
+		print_ie_error(level, label, size, -EINVAL);
+		return;
+	}
+
 	print_attr(level, "FILS Indication: len %u", size);
 
 	print_attr(level + 1, "Num Public Key Identifiers: %u",
@@ -6069,7 +6074,10 @@ static void print_eapol_key(unsigned int level, const void *data, uint32_t size)
 
 	print_hexdump(level + 1, EAPOL_KEY_MIC(ek), mic_len);
 
-	if (ek->encrypted_key_data) {
+	/* WPA encrypts the GTK but reserves the Encrypted Key Data bit. */
+	if (ek->encrypted_key_data ||
+			(ek->descriptor_type == EAPOL_DESCRIPTOR_TYPE_WPA &&
+				!ek->key_type)) {
 		print_attr(level, "Key Data: len %d",
 					EAPOL_KEY_DATA_LEN(ek, mic_len));
 		print_hexdump(level + 1, EAPOL_KEY_DATA(ek, mic_len),
