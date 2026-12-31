@@ -89,6 +89,8 @@ enum driver_flag {
 	SAE_DISABLE = 0x20,
 	/* Disables use of the NL80211_SCAN_FLAG_COLOCATED_6GHZ flag in scans */
 	COLOCATED_SCAN_DISABLE = 0x40,
+	/* Use NL80211_WPA_VERSION_2 rather than 3 with SAE AKMs */
+	SAE_WPA_VERSION_2 = 0x80,
 };
 
 struct driver_flag_name {
@@ -106,6 +108,9 @@ struct driver_info {
  * destroyed.  It seems many other drivers are built from the same source code
  * so we set the DEFAULT_IF flag for all of them.  Unfortunately there are
  * in-tree drivers that also match these names and may be fine.
+ *
+ * Samsung's out-of-tree scsc_wlbt fails a connection that is requested with
+ * NL80211_WPA_VERSION_3.
  */
 static const struct driver_info driver_infos[] = {
 	{ "rtl81*",          DEFAULT_IF },
@@ -114,6 +119,7 @@ static const struct driver_info driver_infos[] = {
 	{ "rtw_*",           DEFAULT_IF },
 	{ "brcmfmac",        DEFAULT_IF },
 	{ "bcmsdh_sdmmc",    DEFAULT_IF },
+	{ "scsc_wlbt",       SAE_WPA_VERSION_2 },
 };
 
 static const struct driver_flag_name driver_flag_names[] = {
@@ -124,6 +130,7 @@ static const struct driver_flag_name driver_flag_names[] = {
 	{ "MulticastRxDisable",   MULTICAST_RX_DISABLE },
 	{ "SaeDisable",           SAE_DISABLE },
 	{ "ColocatedScanDisable", COLOCATED_SCAN_DISABLE },
+	{ "SaeWpaVersion2",       SAE_WPA_VERSION_2 },
 };
 
 struct wiphy {
@@ -981,6 +988,11 @@ bool wiphy_supports_colocated_flag(const struct wiphy *wiphy)
 	return !(wiphy->driver_flags & COLOCATED_SCAN_DISABLE);
 }
 
+bool wiphy_sae_uses_wpa_version_2(const struct wiphy *wiphy)
+{
+	return wiphy->driver_flags & SAE_WPA_VERSION_2;
+}
+
 const uint8_t *wiphy_get_ht_capabilities(const struct wiphy *wiphy,
 						enum band_freq band,
 						size_t *size)
@@ -1402,6 +1414,9 @@ static void wiphy_print_basic_info(struct wiphy *wiphy)
 
 		if (wiphy->driver_flags & COLOCATED_SCAN_DISABLE)
 			flags = l_strv_append(flags, "ColocatedScanDisable");
+
+		if (wiphy->driver_flags & SAE_WPA_VERSION_2)
+			flags = l_strv_append(flags, "SaeWpaVersion2");
 
 		joined = l_strjoinv(flags, ' ');
 
