@@ -334,20 +334,14 @@ class HostapdCLI(object):
         return ret
 
     def sta_status(self, address):
-        ret = {}
-
         cmd = self.cmdline + ['sta', address]
-        proc = ctx.start_process(cmd)
-        proc.wait()
-        status = proc.out.strip().split('\n')
+        proc = ctx.start_process(cmd, check=True)
+        status = proc.out.splitlines()
+        if len(status) < 2 or status[0].lower() != address.lower():
+            raise RuntimeError(f"hostapd STA {address} on {self.ifname} "
+                               f"returned {proc.out.strip()!r}")
 
-        # Pop address
-        status.pop(0)
-        for kv in status:
-            k, v = kv.split('=', 1)
-            ret[k] = v
-
-        return ret
+        return dict(kv.split('=', 1) for kv in status[1:])
 
     @property
     def bssid(self):
