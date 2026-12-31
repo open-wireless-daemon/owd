@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import os
+import re
 import socket
 import shutil
 from gi.repository import GLib
@@ -44,7 +45,6 @@ class Wpas:
 
         self._remove_stale_socket(self.socket_path + '/' + ifname)
         self.wpa_supplicant = ctx.start_service(cmd, cleanup=self._cleanup_sockets)
-        self.io_watch = GLib.io_add_watch(self._get_socket(), GLib.IO_IN, self._handle_data_in)
 
         self.p2p_peers = {}
         self.p2p_go_neg_requests = {}
@@ -53,10 +53,10 @@ class Wpas:
 
         self._rx_data = []
         self._ctrl_request('ATTACH')
-        self.wait_for_event('OK')
 
     def __init__(self, *args, **kwargs):
-        self.io_watch = None
+        self.io_watches = []
+        self._replies = {}
         self.sockets = {}
         self.wpa_supplicant = None
         self.cleanup_paths = []
@@ -95,10 +95,6 @@ class Wpas:
             event = (event,)
         return ctx.non_block_wait(self._check_event, timeout, event)
 
-    def wait_for_result(self, timeout=10):
-        self._rx_data = []
-        return self.wait_for_event(None, timeout=timeout)
-
     def _event_parse(self, line):
         # Unescape event parameter values in '', other escaping rules not implemented
         key = None
@@ -136,16 +132,13 @@ class Wpas:
         return event
 
     def _handle_data_in(self, sock, *args):
-        newdata = sock.recv(4096)
-        if len(newdata) == 0:
-            raise Exception('Wpa_s control socket error')
+        decoded = sock.recv(4096).decode('utf-8').rstrip('\n')
+        # Events carry a priority prefix and may precede the command reply.
+        if not re.match(r'<[0-9]>', decoded):
+            self._replies[sock] = decoded
+            return True
 
-        decoded = newdata.decode('utf-8')
-        if len(decoded) >= 3 and decoded[0] == '<' and decoded[2] == '>':
-            decoded = decoded[3:]
-        while len(decoded) and decoded[-1] == '\n':
-            decoded = decoded[:-1]
-
+        decoded = decoded[3:]
         self._rx_data.append(decoded)
 
         event = self._event_parse(decoded)
@@ -186,11 +179,20 @@ class Wpas:
 
         return True
 
-    def _ctrl_request(self, command, ifname=None):
-        if type(command) is str:
-            command = str.encode(command)
+    def _ctrl_request(self, command, ifname=None, *, expected='OK'):
+        sock = self._get_socket(ifname)
+        name, _, args = command.partition(' ')
+        if name in ('SET', 'P2P_SET'):
+            name += ' ' + args.partition(' ')[0]
+        target = f"wpa_supplicant {name} on {ifname or self.ifname}"
 
-        self._get_socket(ifname).send(bytes(command))
+        sock.send(command.encode())
+        ctx.non_block_wait(lambda: sock in self._replies, 10,
+                           exception=TimeoutError(f"Waiting for {target}"))
+        reply = self._replies.pop(sock)
+        if not re.fullmatch(expected, reply):
+            raise RuntimeError(f"{target} returned {reply!r}")
+        return reply
 
     def _get_socket(self, ifname=None):
         global ctrl_count
@@ -215,47 +217,42 @@ class Wpas:
         self.cleanup_paths.append(remote_path)
 
         self.sockets[ifname] = sock
+        watch = GLib.io_add_watch(sock, GLib.PRIORITY_DEFAULT, GLib.IO_IN,
+                                  self._handle_data_in)
+        self.io_watches.append(watch)
         return sock
 
     # Normal find phase with listen and active scan states
     def p2p_find(self):
         self._rx_data = []
         self._ctrl_request('P2P_SET disc_int 2 3 300')
-        self.wait_for_event('OK')
-        self._rx_data = []
         self._ctrl_request('P2P_FIND type=social')
-        self.wait_for_event('OK')
 
     # Like p2p_find but uses only listen states
     def p2p_listen(self):
         self._rx_data = []
         self._ctrl_request('P2P_LISTEN')
-        self.wait_for_event('OK')
 
     # Stop a p2p_find or p2p_listen
     def p2p_stop_find_listen(self):
         self._rx_data = []
         self._ctrl_request('P2P_STOP_FIND')
-        self.wait_for_event('OK')
 
     def p2p_connect(self, peer, pin=None, go_intent=None):
         self._rx_data = []
         self._ctrl_request('P2P_CONNECT ' + peer['p2p_dev_addr'] + ' ' + ('pbc' if pin is None else pin) +
                         ('' if go_intent is None else ' go_intent=' + str(go_intent)))
-        self.wait_for_event('OK')
 
     def p2p_accept_go_neg_request(self, request, pin=None, go_intent=None):
         self._rx_data = []
         self._ctrl_request('P2P_CONNECT ' + request['p2p_dev_addr'] + ' ' + ('pbc' if pin is None else pin) +
                         ('' if go_intent is None else ' go_intent=' + str(go_intent)))
-        self.wait_for_event('OK')
 
     # Pre-accept the next GO Negotiation Request from this peer to avoid the extra Response + Request frames
     def p2p_authorize(self, peer, pin=None, go_intent=None):
         self._rx_data = []
         self._ctrl_request('P2P_CONNECT ' + peer['p2p_dev_addr'] + ' ' + ('pbc' if pin is None else pin) +
                         ('' if go_intent is None else ' go_intent=' + str(go_intent)) + ' auth')
-        self.wait_for_event('OK')
 
     def p2p_set(self, key, value, **kwargs):
         self._ctrl_request('P2P_SET ' + key + ' ' + value, **kwargs)
@@ -268,17 +265,18 @@ class Wpas:
             oper_and_channel = '81/1'
 
         self._rx_data = []
-        self._ctrl_request('DPP_BOOTSTRAP_GEN type=qrcode chan=%s' % oper_and_channel)
-        self._dpp_qr_id = self.wait_for_result()
-        self._ctrl_request('DPP_BOOTSTRAP_GET_URI %s' % self._dpp_qr_id)
-        self._dpp_uri = self.wait_for_result()
+        self._dpp_qr_id = self._ctrl_request(
+                'DPP_BOOTSTRAP_GEN type=qrcode chan=%s' % oper_and_channel,
+                expected='[0-9]+')
+        self._dpp_uri = self._ctrl_request(
+                'DPP_BOOTSTRAP_GET_URI %s' % self._dpp_qr_id, expected='DPP:.+')
 
         print("DPP Enrollee QR: %s" % self._dpp_uri)
 
         if uri:
             self._rx_data = []
-            self._ctrl_request('DPP_QR_CODE ' + uri)
-            self._dpp_qr_id = self.wait_for_result()
+            self._dpp_qr_id = self._ctrl_request('DPP_QR_CODE ' + uri,
+                                                expected='[0-9]+')
             self._rx_data = []
             self._ctrl_request('DPP_AUTH_INIT peer=%s role=enrollee' % self._dpp_qr_id)
         else:
@@ -288,20 +286,16 @@ class Wpas:
 
     def dpp_configurator_create(self, uri=None):
         self._rx_data = []
-        self._ctrl_request('DPP_CONFIGURATOR_ADD')
-        self._dpp_conf_id = self.wait_for_result()
-        while not self._dpp_conf_id.isnumeric():
-            self._dpp_conf_id = self.wait_for_result()
+        self._dpp_conf_id = self._ctrl_request('DPP_CONFIGURATOR_ADD',
+                                              expected='[0-9]+')
 
         if not uri:
             print("DPP Configurator ID: %s" % self._dpp_conf_id)
             return
 
         self._rx_data = []
-        self._ctrl_request('DPP_QR_CODE ' + uri)
-        self._dpp_qr_id = self.wait_for_result()
-        while not self._dpp_conf_id.isnumeric():
-            self._dpp_qr_id = self.wait_for_result()
+        self._dpp_qr_id = self._ctrl_request('DPP_QR_CODE ' + uri,
+                                            expected='[0-9]+')
 
         print("DPP Configurator ID: %s. DPP QR ID: %s" % (self._dpp_conf_id, self._dpp_qr_id))
 
@@ -326,10 +320,7 @@ class Wpas:
             cmd += f' curve={curve}'
 
         self._rx_data = []
-        self._ctrl_request(cmd)
-        self._dpp_id = self.wait_for_result()
-        while not self._dpp_id.isnumeric():
-            self._dpp_id = self.wait_for_result()
+        self._dpp_id = self._ctrl_request(cmd, expected='[0-9]+')
 
     def dpp_pkex_add(self, code, identifier=None, version=None, initiator=False, role=None):
         cmd = f'DPP_PKEX_ADD own={self._dpp_id}'
@@ -349,7 +340,7 @@ class Wpas:
         cmd += f' code={code}'
 
         self._rx_data = []
-        self._ctrl_request(cmd)
+        self._ctrl_request(cmd, expected='[0-9]+')
 
     def dpp_pkex_remove(self):
         self._rx_data = []
@@ -365,18 +356,17 @@ class Wpas:
 
     def dpp_configurator_remove(self):
         self._ctrl_request('DPP_CONFIGURATOR_REMOVE *')
-        self.wait_for_result()
         self._ctrl_request('DPP_BOOTSTRAP_REMOVE *')
-        self.wait_for_result()
 
     def disconnect(self):
         self._ctrl_request('DISCONNECT')
 
     def _cleanup_sockets(self):
         self.wpa_supplicant = None
-        if self.io_watch is not None:
-            GLib.source_remove(self.io_watch)
-            self.io_watch = None
+        for watch in self.io_watches:
+            GLib.source_remove(watch)
+        self.io_watches.clear()
+        self._replies.clear()
         for ifname in self.sockets:
             self.sockets[ifname].close()
         self.sockets = {}
