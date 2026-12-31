@@ -24,7 +24,7 @@ struct mmpdu_header;
 
 typedef void (*frame_watch_cb_t)(const struct mmpdu_header *frame,
 					const void *body, size_t body_len,
-					int rssi, void *user_data);
+				int rssi, uint32_t freq, void *user_data);
 typedef bool (*frame_xchg_resp_cb_t)(const struct mmpdu_header *frame,
 					const void *body, size_t body_len,
 					int rssi, void *user_data);

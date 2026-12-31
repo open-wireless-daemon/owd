@@ -2280,7 +2280,7 @@ static void p2p_set_group_id(struct p2p_device *dev)
 static void p2p_device_go_negotiation_req_cb(const struct mmpdu_header *mpdu,
 						const void *body,
 						size_t body_len, int rssi,
-						void *user_data)
+				uint32_t freq, void *user_data)
 {
 	struct p2p_device *dev = user_data;
 	struct p2p_go_negotiation_req req_info;
@@ -4029,7 +4029,7 @@ static void p2p_device_send_probe_resp(struct p2p_device *dev,
 
 static void p2p_device_probe_cb(const struct mmpdu_header *mpdu,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct p2p_device *dev = user_data;
 	struct p2p_peer *peer;

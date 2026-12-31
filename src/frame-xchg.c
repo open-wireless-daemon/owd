@@ -161,6 +161,7 @@ static void frame_watch_unicast_notify(struct l_genl_msg *msg, void *user_data)
 	const struct mmpdu_header *mpdu = NULL;
 	const uint8_t *body;
 	struct frame_prefix_info info;
+	uint32_t freq = 0;
 	int rssi = 0;	/* No-RSSI flag value */
 
 	if (l_genl_msg_get_command(msg) != NL80211_CMD_FRAME)
@@ -193,6 +194,12 @@ static void frame_watch_unicast_notify(struct l_genl_msg *msg, void *user_data)
 			}
 
 			frame_len = len;
+			break;
+
+		case NL80211_ATTR_WIPHY_FREQ:
+			if (len == 4)
+				freq = l_get_u32(data);
+
 			break;
 
 		case NL80211_ATTR_RX_SIGNAL_DBM:
@@ -233,7 +240,7 @@ static void frame_watch_unicast_notify(struct l_genl_msg *msg, void *user_data)
 
 	WATCHLIST_NOTIFY_MATCHES(&group->watches, frame_watch_match_prefix,
 					&info, frame_watch_cb_t, mpdu,
-					info.body, info.body_len, rssi);
+					info.body, info.body_len, rssi, freq);
 
 	/* Has frame_watch_group_destroy been called inside a frame CB? */
 	if (group->watches.pending_destroy)
@@ -490,7 +497,7 @@ static void frame_watch_register_cb(struct l_genl_msg *msg, void *user_data)
 
 static void frame_watch_notify_empty(const struct mmpdu_header *mpdu,
 					const void *body, size_t body_len,
-					int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 }
 
@@ -751,7 +758,7 @@ static bool frame_xchg_resp_handle(const struct mmpdu_header *mpdu,
 					int rssi, void *user_data);
 static void frame_xchg_resp_cb(const struct mmpdu_header *mpdu,
 				const void *body, size_t body_len,
-				int rssi, void *user_data);
+				int rssi, uint32_t freq, void *user_data);
 
 static void frame_xchg_wait_cancel(struct frame_xchg_data *fx)
 {
@@ -1068,7 +1075,7 @@ early_frame:
 
 static void frame_xchg_resp_cb(const struct mmpdu_header *mpdu,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	frame_xchg_resp_handle(mpdu, body, body_len, rssi, user_data);
 }

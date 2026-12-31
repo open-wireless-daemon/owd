@@ -1,5 +1,8 @@
 #!/usr/bin/python3
 
+from math import ceil
+import signal
+from time import monotonic, sleep
 import unittest
 import sys
 
@@ -82,7 +85,49 @@ class Test(unittest.TestCase):
 
         self.wpas.wait_for_event('DPP-CONF-RECEIVED', timeout=30)
 
-    def test_iwd_as_configurator_initiator(self):
+    def test_iwd_as_configurator_initiator_missed_chirp(self):
+        # The URI names channel 2 and iwd is connected on channel 6.
+        # wpa_supplicant chirps on both, and listens for the reply on the
+        # channel it last used. Without the first chirp iwd has to answer
+        # the one it receives on channel 6.
+        heard = self.medium.rules.create()
+        self.addCleanup(heard.remove)
+        for rule in (self.rule0, heard):
+            rule.destination = self.medium.get_radio('rad4').addresses[0]
+            rule.prefix = 'd0'
+            rule.match_offset = 24
+            rule.match = '04 09 50 6f 9a 1a 01 0d'
+            rule.match_times = 1
+        self.rule0.frequency = 2417
+        heard.frequency = 2437
+        self.rule0.enabled = True
+        heard.enabled = True
+
+        self.start_configurator_initiator()
+        deadline = monotonic() + 30
+
+        def wait_for_chirp(rule):
+            # Neither medium signals a change to the counter.
+            while rule.match_times and monotonic() < deadline:
+                sleep(0.05)
+            self.assertEqual(rule.match_times, 0)
+
+        wait_for_chirp(self.rule0)
+
+        # Let the channel 2 dwell expire and the radio return to its BSS.
+        # Queue the channel 6 chirp before iwd can start another dwell.
+        iwd = self.wd._iwd_proc
+        iwd.send_signal(signal.SIGSTOP)
+        try:
+            wait_for_chirp(heard)
+        finally:
+            iwd.send_signal(signal.SIGCONT)
+
+        remaining = ceil(deadline - monotonic())
+        self.assertGreater(remaining, 0)
+        self.wpas.wait_for_event('DPP-CONF-RECEIVED', timeout=remaining)
+
+    def start_configurator_initiator(self):
         self.hapd.reload()
         self.hapd.wait_for_event('AP-ENABLED')
 
@@ -96,6 +141,8 @@ class Test(unittest.TestCase):
 
         self.device.dpp_start_configurator(uri)
 
+    def test_iwd_as_configurator_initiator(self):
+        self.start_configurator_initiator()
         self.wpas.wait_for_event('DPP-CONF-RECEIVED', timeout=30)
 
     def test_client_as_configurator(self):
