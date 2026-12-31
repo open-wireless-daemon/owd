@@ -167,36 +167,39 @@ class HostapdCLI(object):
         except:
             pass
 
+    def _command(self, command, *args, expected='OK'):
+        # hostapd_cli can exit successfully even when hostapd replies FAIL.
+        proc = ctx.start_process([*self.cmdline, command, *args], check=True)
+        reply = proc.out.strip()
+        if not re.fullmatch(expected, reply):
+            name = command.upper()
+            if command == 'set':
+                name += ' ' + args[0]
+            elif command == 'raw':
+                name = args[0]
+            raise RuntimeError(f"hostapd {name} on {self.ifname} "
+                               f"returned {reply!r}")
+
     def set_value(self, key, value):
         # Don't allow new settings, defaults should always be in hostapd config
         if self._default_config.get(key, None) == None:
             raise Exception("Untracked setting '%s'! Please set default in hostapd config" % key)
 
-        cmd = self.cmdline + ['set', key, value]
-        proc = ctx.start_process(cmd, check=True)
-
-        # hostapd_cli can exit successfully even when hostapd replies FAIL.
-        reply = proc.out.strip()
-        if reply != 'OK':
-            raise RuntimeError(f"hostapd SET {key} on {self.ifname} "
-                               f"returned {reply!r}")
-
+        self._command('set', key, value)
         self._current_config[key] = value
 
     def wps_push_button(self):
-        ctx.start_process(self.cmdline + ['wps_pbc']).wait()
+        self._command('wps_pbc')
 
     def wps_pin(self, pin):
-        cmd = self.cmdline + ['wps_pin', 'any', pin]
-        ctx.start_process(cmd).wait()
+        self._command('wps_pin', 'any', pin)
 
     def deauthenticate(self, client_address, reason=None, test=None):
-        cmd = self.cmdline + ['deauthenticate', client_address]
-
+        args = [client_address]
         if reason:
-            cmd.append(f"reason={reason} test={test}")
+            args.append(f"reason={reason} test={test}")
 
-        ctx.start_process(cmd).wait()
+        self._command('deauthenticate', *args)
 
     def eapol_reauth(self, client_address):
         self.events = []
@@ -249,8 +252,7 @@ class HostapdCLI(object):
         return [line for line in proc.out.split('\n') if line]
 
     def set_neighbor(self, addr, ssid, nr):
-        cmd = self.cmdline + ['set_neighbor', addr, 'ssid="%s"' % ssid, 'nr=%s' % nr]
-        ctx.start_process(cmd).wait()
+        self._command('set_neighbor', addr, 'ssid="%s"' % ssid, 'nr=%s' % nr)
 
     def remove_neighbor(self, addr):
         cmd = self.cmdline + ['remove_neighbor', addr]
@@ -291,8 +293,8 @@ class HostapdCLI(object):
         '''
             Send a RRM Beacon request
         '''
-        cmd = self.cmdline + ['req_beacon', addr, request]
-        ctx.start_process(cmd).wait()
+        # A successful request returns its dialog token.
+        self._command('req_beacon', addr, request, expected='[0-9]+')
 
     def rekey(self, address=None):
         if address:
@@ -306,15 +308,13 @@ class HostapdCLI(object):
         self.ctrl_sock.sendall(cmd.encode('utf-8'))
 
     def resend_m3(self, address):
-        cmd = 'RESEND_M3 %s' % address
-        self.ctrl_sock.sendall(cmd.encode('utf-8'))
+        self._command('raw', 'RESEND_M3', address)
 
     def chan_switch(self, channel, wait=True):
         if channel > len(chan_freq_map):
             raise Exception("Only 2.4GHz channels supported for chan_switch")
 
-        cmd = self.cmdline + ['chan_switch', '50', str(chan_freq_map[channel])]
-        ctx.start_process(cmd).wait()
+        self._command('chan_switch', '50', str(chan_freq_map[channel]))
 
         if wait:
             self.wait_for_event('AP-CSA-FINISHED')
@@ -387,5 +387,4 @@ class HostapdCLI(object):
             hapd._add_neighbors(*others)
 
     def pmksa_flush(self):
-        cmd = self.cmdline + ['pmksa_flush']
-        ctx.start_process(cmd).wait()
+        self._command('pmksa_flush')
