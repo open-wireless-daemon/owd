@@ -5,6 +5,7 @@ from pathlib import Path
 
 from scapy.all import ARP, Ether, sendp
 
+from config import ctx
 from hostapd import HostapdCLI
 from medium import Medium
 from iwd import IWD
@@ -59,30 +60,46 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(report, 'obj.match_times == 0', 3)
 
         def lose_packets(ap):
-            report.match_times = 1
             loss.enabled = True
             # mac80211 requires a full second without an ACK before it
             # reports packet loss. Drop the station's ARP probes too.
             wd.wait(2)
             testutil.tx_packets(device.name, ap.ifname, 100)
-            device.wait_for_event('packet-loss-roam')
-            loss.enabled = False
-            wd.wait_for_object_condition(report, 'obj.match_times == 0', 3)
 
         # Fail address configuration while the roam request is pending.
         report.drop = True
+        report.match_times = 1
         lose_packets(first)
+        device.wait_for_event('packet-loss-roam')
+        loss.enabled = False
+        wd.wait_for_object_condition(report, 'obj.match_times == 0', 3)
+
+        # Beacon loss can trigger a roam during address configuration on
+        # the second BSS. Count its initial report and the fresh one for
+        # the roam, even if both arrive before the station is connected.
+        report.source = second.bssid
+        report.drop = False
+        report.match_times = 2
         conflict = Ether(src=bssid, dst=device.address) / ARP(
             hwsrc=bssid, psrc=address, pdst=address)
         sendp(conflict, iface=first.ifname, verbose=False)
         device.wait_for_event('netconfig-failed')
 
-        report.drop = False
         second.wait_for_event(f'AP-STA-CONNECTED {device.address}')
-        device.wait_for_event('connected')
+        # Waiting for the 'connected' event would consume earlier triggers.
+        wd.wait_for_object_condition(device,
+                                     'obj.state == DeviceState.connected', 10)
 
         # Cancelling the old request must not suppress roaming on this BSS.
-        lose_packets(second)
+        def roam_triggered():
+            return any(event in ('packet-loss-roam', 'beacon-loss-roam')
+                       for event, _ in device.drain_events())
+
+        if not roam_triggered():
+            lose_packets(second)
+            ctx.non_block_wait(roam_triggered, 10)
+            loss.enabled = False
+        wd.wait_for_object_condition(report, 'obj.match_times == 0', 3)
         device.disconnect()
 
 
