@@ -49,6 +49,39 @@ class Test(unittest.TestCase):
 
         wd.unregister_psk_agent(psk_agent)
 
+    def test_switch_repeatedly(self):
+        '''
+            Connecting to another network disconnects from the current
+            one first. The kernel may still be finishing that when it
+            answers the command, and refuses a connect which comes too
+            early. This depends on timing, so switch several times.
+        '''
+        wd = IWD()
+
+        psk_agent = PSKAgent("secret123")
+        wd.register_psk_agent(psk_agent)
+        self.addCleanup(wd.unregister_psk_agent, psk_agent)
+
+        device = wd.list_devices(1)[0]
+
+        networks = [device.get_ordered_network(ssid).network_object
+                        for ssid in ('ssidTKIP', 'ssidOpen')]
+
+        for i in range(20):
+            network = networks[i % 2]
+
+            # Raises if the connection fails
+            network.connect()
+
+            condition = 'obj.state == DeviceState.connected'
+            wd.wait_for_object_condition(device, condition)
+            wd.wait_for_object_condition(network, 'obj.connected')
+
+        device.disconnect()
+
+        condition = 'obj.state == DeviceState.disconnected'
+        wd.wait_for_object_condition(device, condition)
+
     @classmethod
     def setUpClass(cls):
         pass
