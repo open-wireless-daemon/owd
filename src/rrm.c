@@ -700,7 +700,7 @@ static void rrm_station_watch_destroy(void *user_data)
 
 static void rrm_frame_watch_cb(const struct mmpdu_header *mpdu,
 				const void *body, size_t body_len,
-				int rssi, void *user_data)
+				int rssi, uint32_t freq, void *user_data)
 {
 	struct rrm_state *rrm = user_data;
 	const uint8_t *request = body;

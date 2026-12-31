@@ -1282,7 +1282,8 @@ static void process_rules(const struct radio_info_rec *src_radio,
 		if (!ack || (ack && rule->drop_ack))
 			*drop = rule->drop;
 
-		if (delay)
+		/* A frame delay must not also delay its TX status. */
+		if (delay && (!ack || rule->ack_only))
 			*delay = rule->delay;
 
 		if (rule->match_times > 0)
@@ -1296,7 +1297,19 @@ struct send_frame_info {
 	void *user_data;
 };
 
-static bool send_frame_tx_info(struct hwsim_frame *frame)
+static void tx_info_callback(struct l_timeout *timeout, void *user_data)
+{
+	struct l_genl_msg *msg = user_data;
+
+	l_timeout_remove(timeout);
+
+	if (!l_genl_family_send(hwsim, msg, NULL, NULL, NULL)) {
+		l_error("Sending HWSIM_CMD_TX_INFO_FRAME failed");
+		l_genl_msg_unref(msg);
+	}
+}
+
+static void send_frame_tx_info(struct hwsim_frame *frame, uint32_t delay)
 {
 	struct l_genl_msg *msg;
 
@@ -1310,12 +1323,11 @@ static bool send_frame_tx_info(struct hwsim_frame *frame)
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_TX_INFO, frame->tx_info_len,
 				frame->tx_info);
 
-	if (!l_genl_family_send(hwsim, msg, NULL, NULL, NULL)) {
-		l_error("Sending HWSIM_CMD_TX_INFO_FRAME failed");
-		return false;
-	}
+	/* The frame and its radio may be gone by the time the timer fires. */
+	if (delay && l_timeout_create_ms(delay, tx_info_callback, msg, NULL))
+		return;
 
-	return true;
+	tx_info_callback(NULL, msg);
 }
 
 static bool send_frame(struct send_frame_info *info,
@@ -1361,6 +1373,8 @@ static void hwsim_frame_unref(struct hwsim_frame *frame)
 		return;
 
 	if (!frame->pending_callback_count) {
+		uint32_t delay = 0;
+
 		/*
 		 * Apparently done with this frame, send tx info and signal
 		 * the returning of an ACK frame in the opposite direction.
@@ -1370,14 +1384,14 @@ static void hwsim_frame_unref(struct hwsim_frame *frame)
 			bool drop = false;
 
 			process_rules(frame->ack_radio, frame->src_radio,
-					frame, true, &drop, NULL);
+					frame, true, &drop, &delay);
 
 			if (!drop)
 				frame->flags |= HWSIM_TX_STAT_ACK;
 		}
 
 		if (frame->src_radio)
-			send_frame_tx_info(frame);
+			send_frame_tx_info(frame, delay);
 	}
 
 	l_genl_msg_unref(frame->msg);
