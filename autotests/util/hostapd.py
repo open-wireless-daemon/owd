@@ -172,10 +172,16 @@ class HostapdCLI(object):
         if self._default_config.get(key, None) == None:
             raise Exception("Untracked setting '%s'! Please set default in hostapd config" % key)
 
-        self._current_config[key] = value
-
         cmd = self.cmdline + ['set', key, value]
-        ctx.start_process(cmd).wait()
+        proc = ctx.start_process(cmd, check=True)
+
+        # hostapd_cli can exit successfully even when hostapd replies FAIL.
+        reply = proc.out.strip()
+        if reply != 'OK':
+            raise RuntimeError(f"hostapd SET {key} on {self.ifname} "
+                               f"returned {reply!r}")
+
+        self._current_config[key] = value
 
     def wps_push_button(self):
         ctx.start_process(self.cmdline + ['wps_pbc']).wait()
