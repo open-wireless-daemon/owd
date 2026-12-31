@@ -14,7 +14,7 @@ from config import ctx
 
 class Test(unittest.TestCase):
 
-    def validate_connection(self, wd):
+    def validate_connection(self, wd, ssid):
         psk_agent = PSKAgent(["secret123", "secret123"])
         wd.register_psk_agent(psk_agent)
 
@@ -22,7 +22,7 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(devices)
         device = devices[0]
 
-        network = device.get_ordered_network('ssidSAE')
+        network = device.get_ordered_network(ssid)
 
         self.assertEqual(network.type, NetworkType.psk)
 
@@ -34,9 +34,8 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.connected'
         wd.wait_for_object_condition(device, condition)
 
-    def check_missing_ack(self, match):
-        self.hostapd.set_value('vendor_elements', 'dd0cf4f5e8050500000000000000')
-        self.hostapd.reload()
+    def check_missing_ack(self, ssid, match):
+        self.hostapd.reconfigure(ssid, vendor_elements='dd0cf4f5e8050500000000000000')
 
         medium = Medium()
         rule = medium.rules.create()
@@ -53,23 +52,19 @@ class Test(unittest.TestCase):
         rule.enabled = True
 
         wd = IWD(True)
-        self.validate_connection(wd)
+        self.validate_connection(wd, ssid)
         self.assertEqual(rule.match_times, 0)
 
     def test_not_acked_commit(self):
         # Match the group 19 Commit after group negotiation.
-        self.check_missing_ack('01 00 00 00 13 00')
+        self.check_missing_ack('ssidSAE-Commit', '01 00 00 00 13 00')
 
     def test_sta_confirm_not_acked(self):
-        self.check_missing_ack('02 00 00 00')
-
-    def setUp(self):
-        self.hostapd = HostapdCLI(config='ssidSAE.conf')
-        self.hostapd.default()
+        self.check_missing_ack('ssidSAE-Confirm', '02 00 00 00')
 
     @classmethod
     def setUpClass(cls):
-        pass
+        cls.hostapd = HostapdCLI(config='ssidSAE.conf')
 
     @classmethod
     def tearDownClass(cls):

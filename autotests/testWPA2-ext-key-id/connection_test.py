@@ -14,8 +14,10 @@ from hostapd import HostapdCLI
 import testutil
 
 class Test(unittest.TestCase):
-    def validate(self, wd, resend_m3=False):
-        hapd = HostapdCLI('ssidCCMP.conf')
+    def validate(self, ssid, key_id='1', resend_m3=False):
+        hapd = self.hapd
+        hapd.reconfigure(ssid, extended_key_id=key_id)
+        wd = IWD(True)
 
         psk_agent = PSKAgent("secret123")
         wd.register_psk_agent(psk_agent)
@@ -23,7 +25,7 @@ class Test(unittest.TestCase):
         devices = wd.list_devices(1)
         device = devices[0]
 
-        ordered_network = device.get_ordered_network('ssidCCMP')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -58,46 +60,23 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_ext_key_control_port(self):
-        self.hapd.set_value('extended_key_id', '1')
-        self.hapd.reload()
-
-        self.wd = IWD(True)
-
-        self.validate(self.wd)
+        self.validate('ExtKey-ControlPort')
 
     def test_ext_key_control_port_retransmit(self):
-        self.hapd.set_value('extended_key_id', '1')
-        self.hapd.reload()
-
-        self.wd = IWD(True)
-
-        self.validate(self.wd, resend_m3=True)
+        self.validate('ExtKey-Retransmit', resend_m3=True)
 
     def test_ext_key_index_1(self):
-        self.hapd.set_value('extended_key_id', '2')
-        self.hapd.reload()
-
-        self.wd = IWD(True)
-
-        self.validate(self.wd)
+        self.validate('ExtKey-Index1', key_id='2')
 
     def test_ext_key_pae(self):
-        self.hapd.set_value('extended_key_id', '1')
-        self.hapd.reload()
-
         IWD.copy_to_storage('main_pae.conf', storage_dir=IWD_CONFIG_DIR, name='main.conf')
-
-        self.wd = IWD(True)
-
-        self.validate(self.wd)
+        self.validate('ExtKey-PAE')
 
     def tearDown(self):
         try:
             os.system('rm -rf %s/main.conf' % IWD_CONFIG_DIR)
         except:
             pass
-
-        self.wd = None
 
     @classmethod
     def setUpClass(cls):

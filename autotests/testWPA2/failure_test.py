@@ -15,6 +15,8 @@ import testutil
 class Test(unittest.TestCase):
 
     def test_incorrect_password(self):
+        ssid = 'WPA2-WrongPassword'
+        HostapdCLI(config='ssidWPA2.conf').reconfigure(ssid)
         wd = IWD(True)
 
         psk_agent = PSKAgent("InvalidPassword")
@@ -24,7 +26,7 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(devices)
         device = devices[0]
 
-        ordered_network = device.get_ordered_network('ssidWPA2')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -37,8 +39,10 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_deauth_after_connection(self):
-        wd = IWD(True, iwd_storage_dir='/tmp/deauth')
+        ssid = 'WPA2-Deauth'
         hostapd = HostapdCLI(config="ssidWPA2.conf")
+        hostapd.reconfigure(ssid)
+        wd = IWD(True, iwd_storage_dir='/tmp/deauth')
 
         psk_agent = PSKAgent("secret123")
         wd.register_psk_agent(psk_agent)
@@ -47,7 +51,7 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(devices)
         device = devices[0]
 
-        ordered_network = device.get_ordered_network('ssidWPA2')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 

@@ -14,14 +14,18 @@ import testutil
 
 class Test(unittest.TestCase):
 
-    def validate_connection(self, wd, hapd, dgaf_disable=False):
+    def validate_connection(self, wd, dgaf_disable=False):
+        hapd = HostapdCLI(config='ssidHotspot.conf')
+        ssid = 'Hotspot-NoDGAF' if dgaf_disable else 'Hotspot'
+        hapd.reconfigure(ssid, disable_dgaf='1' if dgaf_disable else '0')
+
         psk_agent = PSKAgent('abc', ('domain\\user', 'testpasswd'))
         wd.register_psk_agent(psk_agent)
 
         devices = wd.list_devices(1)
         device = devices[0]
 
-        ordered_network = device.get_ordered_network('Hotspot')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.eap)
 
@@ -53,18 +57,10 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_hotspot(self):
-        hapd = HostapdCLI(config='ssidHotspot.conf')
-        hapd.set_value('disable_dgaf', '0')
-        hapd.reload()
-
-        self.validate_connection(self.wd, hapd)
+        self.validate_connection(self.wd)
 
     def test_dgaf_disabled(self):
-        hapd = HostapdCLI(config='ssidHotspot.conf')
-        hapd.set_value('disable_dgaf', '1')
-        hapd.reload()
-
-        self.validate_connection(self.wd, hapd, dgaf_disable=True)
+        self.validate_connection(self.wd, dgaf_disable=True)
 
     def tearDown(self):
         # IWD sends requests to the oldest agent, so one left behind by

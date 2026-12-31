@@ -13,14 +13,17 @@ import testutil
 
 class Test(unittest.TestCase):
 
-    def validate_connection_success(self, wd):
+    def validate_connection_success(self, wd, cipher):
+        ssid = 'WPA2-' + cipher
+        self.hostapd.reconfigure(ssid, rsn_pairwise=cipher)
+
         psk_agent = PSKAgent("secret123")
         wd.register_psk_agent(psk_agent)
 
         devices = wd.list_devices(1)
         device = devices[0]
 
-        ordered_network = device.get_ordered_network('ssidWPA2')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -43,28 +46,18 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_ccmp(self):
-        self.validate_connection_success(self.wd)
+        self.validate_connection_success(self.wd, 'CCMP')
 
     def test_gcmp(self):
-        self.hostapd.set_value('rsn_pairwise', 'GCMP')
-        self.hostapd.reload()
-        self.hostapd.wait_for_event("AP-ENABLED")
-        self.validate_connection_success(self.wd)
+        self.validate_connection_success(self.wd, 'GCMP')
 
     def test_gcmp_256(self):
-        self.hostapd.set_value('rsn_pairwise', 'GCMP-256')
-        self.hostapd.reload()
-        self.hostapd.wait_for_event("AP-ENABLED")
-        self.validate_connection_success(self.wd)
+        self.validate_connection_success(self.wd, 'GCMP-256')
 
     def test_ccmp_256(self):
-        self.hostapd.set_value('rsn_pairwise', 'CCMP-256')
-        self.hostapd.reload()
-        self.hostapd.wait_for_event("AP-ENABLED")
-        self.validate_connection_success(self.wd)
+        self.validate_connection_success(self.wd, 'CCMP-256')
 
     def setUp(self):
-        self.hostapd.default()
         self.wd = IWD(True)
 
     def tearDown(self):

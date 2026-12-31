@@ -34,13 +34,18 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(rsnes[0].pmkids)
         self.assertEqual(rsnes[0].pmkids.nb_pmkids, 1)
 
-    def validate_connection(self, wd):
+    def validate_connection(self, hash_name):
+        ssid = 'TestFT-' + hash_name
+        akms = 'FT-EAP FILS-%s FT-FILS-%s' % (hash_name, hash_name)
+        IWD.copy_to_storage('TestFT.8021x', name=ssid + '.8021x')
+        for hapd in self.bss_hostapd:
+            hapd.reconfigure(ssid, wpa_key_mgmt=akms)
+        HostapdCLI.group_neighbors(*self.bss_hostapd)
+
+        wd = IWD(True)
         device = wd.list_devices(1)[0]
 
-        # Scanning is unavoidable in this case since both FILS-SHA256 and
-        # FILS-SHA384 are tested. Without a new scan the cached scan results
-        # would cause IWD to choose an incorrect AKM for the second test.
-        ordered_network = device.get_ordered_network('TestFT', full_scan=True)
+        ordered_network = device.get_ordered_network(ssid, full_scan=True)
 
         self.assertEqual(ordered_network.type, NetworkType.eap)
 
@@ -65,7 +70,7 @@ class Test(unittest.TestCase):
         condition = 'not obj.connected'
         wd.wait_for_object_condition(ordered_network.network_object, condition)
 
-        ordered_network = device.get_ordered_network('TestFT')
+        ordered_network = device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.eap)
 
@@ -107,30 +112,10 @@ class Test(unittest.TestCase):
         self.bss_hostapd[1].rekey(device.address)
 
     def test_fils_ft_roam_sha256(self):
-        wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'FT-EAP FILS-SHA256 FT-FILS-SHA256')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'FT-EAP FILS-SHA256 FT-FILS-SHA256')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-
-        self.validate_connection(wd)
+        self.validate_connection('SHA256')
 
     def test_fils_ft_roam_sha384(self):
-        wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'FT-EAP FILS-SHA384 FT-FILS-SHA384')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'FT-EAP FILS-SHA384 FT-FILS-SHA384')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-
-        self.validate_connection(wd)
+        self.validate_connection('SHA384')
 
     def tearDown(self):
         os.system('ip link set "' + self.bss_hostapd[0].ifname + '" down')
@@ -140,15 +125,11 @@ class Test(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        IWD.copy_to_storage('TestFT.8021x')
-
         cls.bss_hostapd = [ HostapdCLI(config='ft-eap-ccmp-1.conf'),
                             HostapdCLI(config='ft-eap-ccmp-2.conf') ]
 
         cls.bss_hostapd[0].set_address('12:00:00:00:00:01')
         cls.bss_hostapd[1].set_address('12:00:00:00:00:02')
-
-        HostapdCLI.group_neighbors(*cls.bss_hostapd)
 
     @classmethod
     def tearDownClass(cls):

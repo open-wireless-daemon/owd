@@ -15,6 +15,13 @@ import testutil
 FULLMAC_FEATURES = { 'rad3': 'pkt_loss' }
 
 class Test(unittest.TestCase):
+    def configure(self, ssid, **settings):
+        self.ssid = ssid
+        IWD.copy_to_storage('TestFT.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd:
+            hapd.reconfigure(ssid, **settings)
+        HostapdCLI.group_neighbors(*self.bss_hostapd)
+
     def check_transition(self, hapd, device, ft):
         # The APs offer WPA-PSK next to FT-PSK, and a roam without Fast
         # Transition looks the same from the station's side
@@ -28,7 +35,7 @@ class Test(unittest.TestCase):
     def validate_connection(self, wd, ft, over_ds=False, pkt_loss=False):
         device = wd.list_devices(1)[0]
 
-        ordered_network = device.get_ordered_network('TestFT', full_scan=True)
+        ordered_network = device.get_ordered_network(self.ssid, full_scan=True)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -111,28 +118,15 @@ class Test(unittest.TestCase):
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_psk_over_ds(self):
-        self.bss_hostapd[0].set_value('ft_over_ds', '1')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-
-        self.bss_hostapd[1].set_value('ft_over_ds', '1')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-
+        self.configure('TestFT-DS', ft_over_ds='1')
         self.validate_connection(self.wd, ft=True, over_ds=True)
 
     def test_reassociate_psk(self):
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'WPA-PSK')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'WPA-PSK')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-
+        self.configure('TestPSK-Reassociate', wpa_key_mgmt='WPA-PSK')
         self.validate_connection(self.wd, ft=False)
 
     def test_roam_packet_loss(self):
+        self.configure('TestPSK-PacketLoss')
         # A FullMAC station without handshake offload roams without
         # Fast Transition
         self.validate_connection(self.wd, ft=current() == SOFTMAC,
@@ -155,6 +149,7 @@ class Test(unittest.TestCase):
         self.wd = None
 
     def setUp(self):
+        self.ssid = 'TestFT'
         self.wd = IWD(True)
 
     @classmethod

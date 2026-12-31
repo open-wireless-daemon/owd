@@ -12,8 +12,17 @@ from iwd import NetworkType
 from hostapd import HostapdCLI
 
 class Test(unittest.TestCase):
+    def configure(self, ssid, vendor_elements=''):
+        self.ssid = ssid
+        IWD.copy_to_storage('TestAPRoam.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd:
+            hapd.reconfigure(ssid, vendor_elements=vendor_elements)
+
+        self.wd = IWD(True)
+        self.device = self.wd.list_devices(1)[0]
+
     def initial_connection(self):
-        ordered_network = self.device.get_ordered_network('TestAPRoam')
+        ordered_network = self.device.get_ordered_network(self.ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -35,6 +44,7 @@ class Test(unittest.TestCase):
             an AP directed roam. After the full scan yields no results IWD
             should wait for a new roam trigger.
         """
+        self.configure('TestAPRoam-FullScan')
         self.initial_connection()
 
         # Disable other APs, so the scans come up empty
@@ -75,6 +85,7 @@ class Test(unittest.TestCase):
             Tests behavior when the AP sends a candidate list but the scan
             finds no BSS's. IWD should fall back to a full scan after.
         """
+        self.configure('TestAPRoam-BadList')
         self.initial_connection()
 
         # Send a bad candidate list with the BSS TM request which contains a
@@ -97,11 +108,12 @@ class Test(unittest.TestCase):
             should fall back to a full scan.
         """
 
+        self.configure('TestAPRoam-BadReport')
         # Set a bad neighbor (channel that no AP is on) to force the limited
         # roam scan to fail
         self.bss_hostapd[0].set_neighbor(
             self.bss_hostapd[1].bssid,
-            "TestAPRoam",
+            self.ssid,
             '%s8f000000%s%s060603000000' % (self.bss_hostapd[1].bssid.replace(':', ''), "51", "0b")
         )
 
@@ -124,10 +136,7 @@ class Test(unittest.TestCase):
             OUI indicates it should be ignored.
         """
 
-        # Set the OUI so the candidate list should be ignored
-        for hapd in self.bss_hostapd:
-            hapd.set_value('vendor_elements', 'dd0400180a01')
-
+        self.configure('TestAPRoam-Quirk', vendor_elements='dd0400180a01')
         self.initial_connection()
 
         # Send with a candidate list (should be ignored)
@@ -141,30 +150,16 @@ class Test(unittest.TestCase):
         self.device.wait_for_event("roaming", timeout=30)
         self.device.wait_for_event("connected")
 
-    def setUp(self):
-        self.wd = IWD(True)
-
-        devices = self.wd.list_devices(1)
-        self.device = devices[0]
-
     def tearDown(self):
         self.wd = None
         self.device = None
-
-        for hapd in self.bss_hostapd:
-            hapd.reload()
+        IWD.clear_storage()
 
     @classmethod
     def setUpClass(cls):
-        IWD.copy_to_storage('TestAPRoam.psk')
-
         cls.bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                             HostapdCLI(config='ssid2.conf'),
                             HostapdCLI(config='ssid3.conf') ]
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
 
 if __name__ == '__main__':
     unittest.main(exit=True)

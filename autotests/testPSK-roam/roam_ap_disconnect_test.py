@@ -14,10 +14,19 @@ class Test(unittest.TestCase):
     # Tests a crash reported where multiple roam scans combined with an AP
     # disconnect result in a crash getting scan results.
     #
-    def validate(self, wd):
+    def validate(self, ssid, neighbors=False):
+        IWD.copy_to_storage('TestFT.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd[:2]:
+            hapd.reconfigure(ssid)
+        if neighbors:
+            # Include the third AP in the report without enabling it.
+            self.bss_hostapd[2].set_value('ssid', ssid)
+            HostapdCLI.group_neighbors(*self.bss_hostapd)
+
+        wd = self.wd
         device = wd.list_devices(1)[0]
 
-        ordered_network = device.get_ordered_network('TestFT', full_scan=True)
+        ordered_network = device.get_ordered_network(ssid, full_scan=True)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -42,17 +51,13 @@ class Test(unittest.TestCase):
         wd.wait_for_object_condition(device, condition)
 
     def test_ap_disconnect_no_neighbors(self):
-        self.validate(self.wd)
+        self.validate('TestFT-NoNeighbors')
 
     def test_ap_disconnect_neighbors(self):
-        HostapdCLI.group_neighbors(*self.bss_hostapd)
-
-        self.validate(self.wd)
+        self.validate('TestFT-Neighbors', neighbors=True)
 
     def setUp(self):
         self.wd = IWD(True)
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
 
     def tearDown(self):
         os.system('ip link set "' + self.bss_hostapd[0].ifname + '" down')
@@ -65,12 +70,11 @@ class Test(unittest.TestCase):
 
         self.wd.stop()
         self.wd = None
+        IWD.clear_storage()
 
     @classmethod
     def setUpClass(cls):
         medium = Medium()
-
-        IWD.copy_to_storage('TestFT.psk')
 
         cls.bss_hostapd = [ HostapdCLI(config='ft-psk-ccmp-1.conf'),
                             HostapdCLI(config='ft-psk-ccmp-2.conf'),
@@ -101,7 +105,6 @@ class Test(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        IWD.clear_storage()
         cls.bss_hostapd = None
         cls.rule0.remove()
         cls.rule1.remove()

@@ -206,6 +206,21 @@ class HostapdCLI(object):
         ctx.start_process(self.cmdline + ['disable']).wait()
         ctx.start_process(self.cmdline + ['enable']).wait()
 
+    def reconfigure(self, ssid, **settings):
+        # hostapd skips PSK derivation on reload for a disabled BSS.
+        # Bring it up first so the new SSID gets a matching PSK.
+        if not self.enabled:
+            ctx.start_process(self.cmdline + ['enable']).wait()
+            self.wait_for_event('AP-ENABLED')
+
+        # A new beacon can keep the old probe response in the scan cache
+        # even after a flush. Give each test configuration its own SSID.
+        self.set_value('ssid', ssid)
+        for key, value in settings.items():
+            self.set_value(key, value)
+        self.reload()
+        self.wait_for_event('AP-ENABLED')
+
     def default(self):
         for k, v in self._default_config.items():
             # Only bother setting the value if it differs

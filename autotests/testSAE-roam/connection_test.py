@@ -14,10 +14,20 @@ from config import ctx
 from medium import softmac_only
 
 class Test(unittest.TestCase):
+    def configure(self, ssid, ft):
+        self.ssid = ssid
+        IWD.copy_to_storage('TestFT.psk', name=ssid + '.psk')
+        sae = 'FT-SAE SAE' if ft else 'SAE'
+        psk = 'FT-PSK' if ft else 'WPA-PSK'
+        for hapd in self.bss_hostapd[:2]:
+            hapd.reconfigure(ssid, wpa_key_mgmt=sae)
+        self.bss_hostapd[2].reconfigure(ssid, wpa_key_mgmt=psk)
+        HostapdCLI.group_neighbors(*self.bss_hostapd)
+
     def connect(self, wd, device, hapd):
         # This won't guarantee all BSS's are found, but at least ensures that
         # at least one will be.
-        device.get_ordered_network('TestFT', full_scan=True)
+        device.get_ordered_network(self.ssid, full_scan=True)
 
         self.assertFalse(hapd.list_sta())
 
@@ -71,33 +81,15 @@ class Test(unittest.TestCase):
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_success(self):
+        self.configure('TestSAE-FT', ft=True)
         wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[2].set_value('wpa_key_mgmt', 'FT-PSK')
-        self.bss_hostapd[2].reload()
-        self.bss_hostapd[2].wait_for_event("AP-ENABLED")
 
         self.validate_connection(wd, True)
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_pmksa(self):
+        self.configure('TestSAE-FT-PMKSA', ft=True)
         wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[2].set_value('wpa_key_mgmt', 'FT-PSK')
-        self.bss_hostapd[2].reload()
-        self.bss_hostapd[2].wait_for_event("AP-ENABLED")
 
         self.validate_connection(wd, True)
 
@@ -113,17 +105,8 @@ class Test(unittest.TestCase):
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_roam_with_pmksa(self):
+        self.configure('TestSAE-FT-Return', ft=True)
         wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'FT-SAE SAE')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[2].set_value('wpa_key_mgmt', 'FT-PSK')
-        self.bss_hostapd[2].reload()
-        self.bss_hostapd[2].wait_for_event("AP-ENABLED")
 
         device = wd.list_devices(1)[0]
 
@@ -133,32 +116,14 @@ class Test(unittest.TestCase):
         self.roam(wd, device, self.bss_hostapd[1], self.bss_hostapd[0])
 
     def test_reassociate_roam_success(self):
+        self.configure('TestSAE-Reassociate', ft=False)
         wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'SAE')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'SAE')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[2].set_value('wpa_key_mgmt', 'WPA-PSK')
-        self.bss_hostapd[2].reload()
-        self.bss_hostapd[2].wait_for_event("AP-ENABLED")
 
         self.validate_connection(wd, False)
 
     def test_reassociate_roam_pmksa(self):
+        self.configure('TestSAE-Reassociate-PMKSA', ft=False)
         wd = IWD(True)
-
-        self.bss_hostapd[0].set_value('wpa_key_mgmt', 'SAE')
-        self.bss_hostapd[0].reload()
-        self.bss_hostapd[0].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[1].set_value('wpa_key_mgmt', 'SAE')
-        self.bss_hostapd[1].reload()
-        self.bss_hostapd[1].wait_for_event("AP-ENABLED")
-        self.bss_hostapd[2].set_value('wpa_key_mgmt', 'WPA-PSK')
-        self.bss_hostapd[2].reload()
-        self.bss_hostapd[2].wait_for_event("AP-ENABLED")
 
         self.validate_connection(wd, False)
 
@@ -189,10 +154,6 @@ class Test(unittest.TestCase):
         cls.bss_hostapd[0].set_address('12:00:00:00:00:01')
         cls.bss_hostapd[1].set_address('12:00:00:00:00:02')
         cls.bss_hostapd[2].set_address('12:00:00:00:00:03')
-
-        HostapdCLI.group_neighbors(*cls.bss_hostapd)
-
-        IWD.copy_to_storage('TestFT.psk')
 
     @classmethod
     def tearDownClass(cls):

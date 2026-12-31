@@ -92,8 +92,9 @@ class Test(unittest.TestCase):
         self.connected_to(self.h2e)
         self.disconnect(self.h2e)
 
-    def check_failure(self, password):
-        network = self.network('SAEOffload', password)
+    def check_failure(self, ssid, password, group='19'):
+        self.ap.reconfigure(ssid, sae_groups=group)
+        network = self.network(ssid, password)
         with self.assertRaises(FailedEx):
             network.connect()
         self.wd.wait_for_object_condition(self.device,
@@ -109,28 +110,26 @@ class Test(unittest.TestCase):
         # Make sure the station got as far as its SAE Confirm.
         confirm = self.expect_auth(self.device.address, self.ap.bssid,
                                     '03 00 02 00 00 00')
-        self.check_failure('wrong-password')
+        self.check_failure('SAEOffload-WrongPassword', 'wrong-password')
         self.assertEqual(confirm.match_times, 0)
 
     def test_unsupported_group(self):
-        self.ap.set_value('sae_groups', '20')
-        self.ap.reload()
-        self.ap.wait_for_event('AP-ENABLED')
         # Status 77 rejects the proposed group.
         reject = self.expect_auth(self.ap.bssid, self.device.address,
                                     '03 00 01 00 4d 00')
-        self.check_failure('secret123')
+        self.check_failure('SAEOffload-Group20', 'secret123', group='20')
         self.assertEqual(reject.match_times, 0)
         # The firmware passes on the status of the AP
         self.assertEqual(self.events.count(events.CONNECT, status=77,
                                             bssid=self.ap.bssid), 1)
 
     def test_firmware_roam(self):
-        self.ap.set_value('ssid', 'SAEOffload-H2E')
-        self.ap.reload()
-        self.ap.wait_for_event('AP-ENABLED')
-        IWD.copy_to_storage('SAEOffload-H2E.psk')
-        self.scan('SAEOffload-H2E')
+        ssid = 'SAEOffload-Roam'
+        self.ap.reconfigure(ssid)
+        self.addCleanup(self.h2e.default)
+        self.h2e.reconfigure(ssid)
+        IWD.copy_to_storage('SAEOffload-H2E.psk', name=ssid + '.psk')
+        self.scan(ssid)
         self.device.connect_bssid(self.ap.bssid)
         self.connected_to(self.ap)
 

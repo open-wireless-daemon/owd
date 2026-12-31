@@ -25,6 +25,7 @@ class Test(unittest.TestCase):
         client_connect(wd, dev1, 'TestAP1')
 
     def test_client_start_ap(self):
+        ssid = 'TestAP2-iwctl'
         IWD.copy_to_storage('TestAP1.psk')
 
         wd = IWD(True)
@@ -32,7 +33,7 @@ class Test(unittest.TestCase):
         dev1, dev2 = wd.list_devices(2)
 
         ctx.start_process(['iwctl', 'device', dev1.name, 'set-property', 'Mode', 'ap'], check=True)
-        ctx.start_process(['iwctl', 'ap', dev1.name, 'start', 'TestAP2', 'Password2'], check=True)
+        ctx.start_process(['iwctl', 'ap', dev1.name, 'start', ssid, 'Password2'], check=True)
 
         iwctl = ctx.start_process(['iwctl', 'ap', 'list'], check=True)
 
@@ -40,9 +41,9 @@ class Test(unittest.TestCase):
 
         iwctl = ctx.start_process(['iwctl', 'ap', dev1.name, 'show'], check=True)
 
-        self.assertIn('TestAP2', iwctl.out)
+        self.assertIn(ssid, iwctl.out)
 
-        validate(wd, dev2, dev1, 'TestAP2', 'Password2')
+        validate(wd, dev2, dev1, ssid, 'Password2')
 
     def test_valid_ciphers(self):
         ciphers = ['TKIP', 'CCMP-128', 'GCMP-128', 'CCMP-256', 'GCMP-256']

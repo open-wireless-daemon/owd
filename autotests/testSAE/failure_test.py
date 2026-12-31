@@ -12,7 +12,9 @@ from hostapd import HostapdCLI
 
 class Test(unittest.TestCase):
 
-    def validate_connection(self, wd, passphrase):
+    def validate_connection(self, ssid, group, passphrase):
+        self.hostapd.reconfigure(ssid, sae_groups=group)
+        wd = IWD(True)
         psk_agent = PSKAgent(passphrase)
         wd.register_psk_agent(psk_agent)
 
@@ -20,7 +22,7 @@ class Test(unittest.TestCase):
         self.assertIsNotNone(devices)
         device = devices[0]
 
-        network = device.get_ordered_network('ssidSAE')
+        network = device.get_ordered_network(ssid)
 
         self.assertEqual(network.type, NetworkType.psk)
 
@@ -33,23 +35,14 @@ class Test(unittest.TestCase):
         wd.unregister_psk_agent(psk_agent)
 
     def test_connection_success(self):
-        wd = IWD(True)
-        self.validate_connection(wd, 'InvalidSecret')
+        self.validate_connection('ssidSAE-WrongPassword', '19', 'InvalidSecret')
 
     def test_no_supported_groups(self):
-        self.hostapd.set_value('sae_groups', '21')
-        self.hostapd.reload()
-
-        wd = IWD(True)
-        self.validate_connection(wd, 'secret123')
-
-    def setUp(self):
-        self.hostapd = HostapdCLI(config='ssidSAE.conf')
-        self.hostapd.default()
+        self.validate_connection('ssidSAE-21', '21', 'secret123')
 
     @classmethod
     def setUpClass(cls):
-        pass
+        cls.hostapd = HostapdCLI(config='ssidSAE.conf')
 
     @classmethod
     def tearDownClass(cls):

@@ -11,8 +11,13 @@ from iwd import NetworkType
 from hostapd import HostapdCLI
 
 class Test(unittest.TestCase):
-    def initial_connection(self):
-        ordered_network = self.device.get_ordered_network('TestAPRoam')
+    def initial_connection(self, ssid):
+        IWD.copy_to_storage('TestAPRoam.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd[:2]:
+            hapd.reconfigure(ssid)
+        self.wd = IWD(True)
+        self.device = self.wd.list_devices(1)[0]
+        ordered_network = self.device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -43,31 +48,24 @@ class Test(unittest.TestCase):
             self.device.wait_for_event("no-roam-candidates", timeout=20)
 
     def test_disassoc_imminent(self):
-        self.initial_connection()
+        self.initial_connection('TestAPRoam-Disassoc')
         self.validate_roam(self.bss_hostapd[0], self.bss_hostapd[1])
 
     def test_no_candidates(self):
-        self.initial_connection()
+        self.initial_connection('TestAPRoam-NoCandidates')
         # We now have BSS0 roam blacklisted
         self.validate_roam(self.bss_hostapd[0], self.bss_hostapd[1])
         # Try and trigger another roam back, which shouldn't happen since now
         # both BSS's are roam blacklisted
         self.validate_roam(self.bss_hostapd[1], self.bss_hostapd[0], expect_roam=False)
 
-    def setUp(self):
-        self.wd = IWD(True)
-
-        devices = self.wd.list_devices(1)
-        self.device = devices[0]
-
     def tearDown(self):
         self.wd = None
         self.device = None
+        IWD.clear_storage()
 
     @classmethod
     def setUpClass(cls):
-        IWD.copy_to_storage('TestAPRoam.psk')
-
         cls.bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                             HostapdCLI(config='ssid2.conf'),
                             HostapdCLI(config='ssid3.conf') ]
@@ -77,10 +75,6 @@ class Test(unittest.TestCase):
         ]
 
         cls.bss_hostapd[2].disable()
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
 
 if __name__ == '__main__':
     unittest.main(exit=True)

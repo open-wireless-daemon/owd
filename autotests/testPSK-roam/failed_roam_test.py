@@ -11,8 +11,19 @@ from hostapd import HostapdCLI
 import testutil
 
 class Test(unittest.TestCase):
+    def configure(self, ssid, reject_ft=False):
+        self.ssid = ssid
+        IWD.copy_to_storage('TestFT.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd[:2]:
+            hapd.reconfigure(ssid)
+        # Without local generation the last AP cannot get keys from its peers.
+        self.bss_hostapd[2].reconfigure(ssid,
+                        ft_psk_generate_local='0' if reject_ft else '1')
+        HostapdCLI.group_neighbors(*self.bss_hostapd)
+        self.wd = IWD(True)
+
     def connect(self, wd, device, hostapd):
-        ordered_network = device.get_ordered_network('TestFT', full_scan=True)
+        ordered_network = device.get_ordered_network(self.ssid, full_scan=True)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -44,6 +55,7 @@ class Test(unittest.TestCase):
     # FT-over-Air failure, should stay connected
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_failure(self):
+        self.configure('TestFT-AirFailure')
         self.rule2.enabled = True
         # Keep BSS 2 above the roam threshold once we reach it.
         self.rule_bss2.signal = -6000
@@ -69,6 +81,7 @@ class Test(unittest.TestCase):
         self.bss_hostapd[2].deauthenticate(device.address)
 
     def test_disconnect_during_roam_scan(self):
+        self.configure('TestFT-DisconnectScan')
         device = self.wd.list_devices(1)[0]
         self.connect(self.wd, device, self.bss_hostapd[0])
 
@@ -85,6 +98,7 @@ class Test(unittest.TestCase):
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_disconnect_during_ft(self):
+        self.configure('TestFT-DisconnectFT')
         device = self.wd.list_devices(1)[0]
         self.connect(self.wd, device, self.bss_hostapd[0])
 
@@ -111,6 +125,7 @@ class Test(unittest.TestCase):
     # Tests that an associate even should cause a disconnect
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_assoc_timeout(self):
+        self.configure('TestFT-AssocTimeout')
         self.rule2.enabled = True
         self.rule3.enabled = True
         self.assoc_rule.enabled = True
@@ -127,17 +142,13 @@ class Test(unittest.TestCase):
     # FT-over-Air failure with Invalid PMKID, should reassociate
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_fallback(self):
+        self.configure('TestFT-Fallback', reject_ft=True)
         self.rule_bss0.signal = -8000
         self.rule_bss0.enabled = True
         self.rule_bss1.signal = -7500
         self.rule_bss1.enabled = True
         self.rule_bss2.signal = -6000
         self.rule_bss2.enabled = True
-
-        # This will cause this BSS to reject any FT roams as its unable to
-        # get keys from other APs
-        self.bss_hostapd[2].set_value('ft_psk_generate_local', '0')
-        self.bss_hostapd[2].reload()
 
         device = self.wd.list_devices(1)[0]
 
@@ -166,17 +177,13 @@ class Test(unittest.TestCase):
     # retry with reassociation
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_over_air_fallback_retry_ft(self):
+        self.configure('TestFT-FallbackRetry', reject_ft=True)
         self.rule_bss0.signal = -8000
         self.rule_bss0.enabled = True
         self.rule_bss1.signal = -7300
         self.rule_bss1.enabled = True
         self.rule_bss2.signal = -7100
         self.rule_bss2.enabled = True
-
-        # This will cause this BSS to reject any FT roams as its unable to
-        # get keys from other APs
-        self.bss_hostapd[2].set_value('ft_psk_generate_local', '0')
-        self.bss_hostapd[2].reload()
 
         device = self.wd.list_devices(1)[0]
 
@@ -196,6 +203,7 @@ class Test(unittest.TestCase):
 
     @softmac_only('Fast Transition needs the Authenticate command')
     def test_ft_deauth_before_association(self):
+        self.configure('TestFT-Deauth')
         self.rule2.enabled = True
         self.rule3.enabled = True
 
@@ -209,9 +217,6 @@ class Test(unittest.TestCase):
 
         condition = 'obj.state == DeviceState.disconnected'
         self.wd.wait_for_object_condition(device, condition)
-
-    def setUp(self):
-        self.wd = IWD(True)
 
     def tearDown(self):
         os.system('ip link set "' + self.bss_hostapd[0].ifname + '" down')
@@ -228,17 +233,13 @@ class Test(unittest.TestCase):
         self.rule_bss2.enabled = False
         self.assoc_rule.enabled = False
 
-        for hapd in self.bss_hostapd:
-            hapd.default()
-
         self.wd.stop()
         self.wd = None
+        IWD.clear_storage()
 
     @classmethod
     def setUpClass(cls):
         medium = Medium()
-
-        IWD.copy_to_storage('TestFT.psk')
 
         cls.bss_hostapd = [ HostapdCLI(config='ft-psk-ccmp-1.conf'),
                             HostapdCLI(config='ft-psk-ccmp-2.conf'),
@@ -282,11 +283,8 @@ class Test(unittest.TestCase):
         cls.rule_bss2 = medium.rules.create()
         cls.rule_bss2.source = medium.get_radio('rad2').addresses[0]
 
-        HostapdCLI.group_neighbors(*cls.bss_hostapd)
-
     @classmethod
     def tearDownClass(cls):
-        IWD.clear_storage()
         cls.bss_hostapd = None
         cls.rule0.remove()
         cls.rule1.remove()

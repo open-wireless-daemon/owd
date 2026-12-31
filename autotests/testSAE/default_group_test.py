@@ -13,6 +13,10 @@ import testutil
 
 class Test(unittest.TestCase):
 
+    def configure(self, ssid, profile):
+        self.hostapd.reconfigure(ssid, sae_groups='19', sae_pwe='0')
+        IWD.copy_to_storage('profiles/ssidSAE.psk.' + profile, name=ssid + '.psk')
+
     def validate_connection(self, wd, hostapd, rejected=False):
         devices = wd.list_devices(1)
         self.assertIsNotNone(devices)
@@ -50,35 +54,32 @@ class Test(unittest.TestCase):
     #   - Disconnect
     #   - Connect, try only group 19
     def test_auto_selection(self):
-        IWD.copy_to_storage("profiles/ssidSAE.psk.default", name="ssidSAE.psk")
+        self.configure('ssidSAE-Auto', 'default')
         self.validate_connection(self.wd, self.hostapd, rejected=True)
 
         self.validate_connection(self.wd, self.hostapd, rejected=False)
 
     # Try group 19 first
     def test_default_group_enabled(self):
-        IWD.copy_to_storage("profiles/ssidSAE.psk.default_group", name="ssidSAE.psk")
+        self.configure('ssidSAE-DefaultGroup', 'default_group')
         self.validate_connection(self.wd, self.hostapd)
 
     # Try group 19 first, with H2E
     def test_default_group_enabled_h2e(self):
-        IWD.copy_to_storage("profiles/ssidSAE-H2E.psk.default_group", name="ssidSAE-H2E.psk")
+        ssid = 'ssidSAE-H2E-DefaultGroup'
+        self.hostapd_h2e.reconfigure(ssid)
+        IWD.copy_to_storage('profiles/ssidSAE-H2E.psk.default_group', name=ssid + '.psk')
         self.validate_connection(self.wd, self.hostapd_h2e)
 
     # Same as auto-selection but won't retain the default group setting
     def test_default_group_disabled(self):
-        IWD.copy_to_storage("profiles/ssidSAE.psk.most_secure", name="ssidSAE.psk")
+        self.configure('ssidSAE-MostSecure', 'most_secure')
         self.validate_connection(self.wd, self.hostapd, rejected=True)
 
         # IWD should then retry but use only group 19
         self.validate_connection(self.wd, self.hostapd, rejected=True)
 
     def setUp(self):
-        self.hostapd.default()
-        self.hostapd.set_value('sae_groups', '19')
-        self.hostapd.set_value('sae_pwe', '0')
-        self.hostapd.reload()
-        self.hostapd.wait_for_event("AP-ENABLED")
         self.wd = IWD(True)
 
         self.wd.clear_storage()

@@ -53,22 +53,19 @@ class Test(unittest.TestCase):
         self.validate_connection(self.wd, "ssidSAE", self.hostapd, 19)
 
     def test_SAE_Group20(self):
-        self.hostapd.set_value('sae_groups', '20')
-        self.hostapd.reload()
-        self.hostapd.wait_for_event("AP-ENABLED")
-        self.validate_connection(self.wd, "ssidSAE", self.hostapd, 20)
+        ssid = 'ssidSAE-20'
+        self.hostapd.reconfigure(ssid, sae_groups='20')
+        self.validate_connection(self.wd, ssid, self.hostapd, 20)
 
     def test_SAE_H2E(self):
-        self.hostapd_h2e.set_value('sae_groups', '19')
-        self.hostapd_h2e.reload()
-        self.hostapd_h2e.wait_for_event("AP-ENABLED")
-        self.validate_connection(self.wd, "ssidSAE-H2E", self.hostapd_h2e, 19)
+        ssid = 'ssidSAE-H2E'
+        self.hostapd_h2e.reconfigure(ssid, sae_groups='19')
+        self.validate_connection(self.wd, ssid, self.hostapd_h2e, 19)
 
     def test_SAE_H2E_Group20(self):
-        self.hostapd_h2e.set_value('sae_groups', '20')
-        self.hostapd_h2e.reload()
-        self.hostapd_h2e.wait_for_event("AP-ENABLED")
-        self.validate_connection(self.wd, "ssidSAE-H2E", self.hostapd_h2e, 20)
+        ssid = 'ssidSAE-H2E-20'
+        self.hostapd_h2e.reconfigure(ssid, sae_groups='20')
+        self.validate_connection(self.wd, ssid, self.hostapd_h2e, 20)
 
     def setUp(self):
         self.hostapd.default()

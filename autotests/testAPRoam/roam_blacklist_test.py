@@ -12,8 +12,16 @@ from hostapd import HostapdCLI
 from medium import Medium
 
 class Test(unittest.TestCase):
-    def validate_connected(self, hostapd):
-        ordered_network = self.device.get_ordered_network('TestAPRoam')
+    def validate_connected(self, ssid):
+        IWD.copy_to_storage('TestAPRoam.psk', name=ssid + '.psk')
+        for hapd in self.bss_hostapd:
+            hapd.reconfigure(ssid)
+        HostapdCLI.group_neighbors(*self.bss_hostapd)
+
+        self.wd = IWD(True)
+        self.device = self.wd.list_devices(1)[0]
+        hostapd = self.bss_hostapd[0]
+        ordered_network = self.device.get_ordered_network(ssid)
 
         self.assertEqual(ordered_network.type, NetworkType.psk)
 
@@ -48,7 +56,7 @@ class Test(unittest.TestCase):
         self.rule_ssid3.signal = -6900
 
         # Connect to BSS0
-        self.validate_connected(self.bss_hostapd[0])
+        self.validate_connected('TestAPRoam-Optimal')
 
         # AP directed roam to BSS1
         self.validate_ap_roamed(self.bss_hostapd[0], self.bss_hostapd[1])
@@ -65,7 +73,7 @@ class Test(unittest.TestCase):
         self.rule_ssid3.signal = -7300
 
         # Connect to BSS0
-        self.validate_connected(self.bss_hostapd[0])
+        self.validate_connected('TestAPRoam-Threshold')
 
         # AP directed roam to BSS1
         self.validate_ap_roamed(self.bss_hostapd[0], self.bss_hostapd[1])
@@ -82,7 +90,7 @@ class Test(unittest.TestCase):
         self.rule_ssid3.signal = -8500
 
         # Connect to BSS0
-        self.validate_connected(self.bss_hostapd[0])
+        self.validate_connected('TestAPRoam-Blacklisted')
 
         # AP directed roam, should connect to BSS1 as its the next best
         self.validate_ap_roamed(self.bss_hostapd[0], self.bss_hostapd[1])
@@ -108,7 +116,7 @@ class Test(unittest.TestCase):
 
         # Connect to BSS0 under the roam threshold so IWD will immediately try
         # roaming elsewhere
-        self.validate_connected(self.bss_hostapd[0])
+        self.validate_connected('TestAPRoam-DuringScan')
 
         self.device.wait_for_event("roam-scan-triggered")
 
@@ -126,28 +134,19 @@ class Test(unittest.TestCase):
 
         self.bss_hostapd[1].wait_for_event('AP-STA-CONNECTED %s' % self.device.address)
 
-    def setUp(self):
-        self.wd = IWD(True)
-
-        devices = self.wd.list_devices(1)
-        self.device = devices[0]
-
-
     def tearDown(self):
         self.wd = None
         self.device = None
-
+        IWD.clear_storage()
 
     @classmethod
     def setUpClass(cls):
         IWD.copy_to_storage("main.conf.roaming", IWD_CONFIG_DIR, "main.conf")
-        IWD.copy_to_storage('TestAPRoam.psk')
         medium = Medium()
 
         cls.bss_hostapd = [ HostapdCLI(config='ssid1.conf'),
                             HostapdCLI(config='ssid2.conf'),
                             HostapdCLI(config='ssid3.conf') ]
-        HostapdCLI.group_neighbors(*cls.bss_hostapd)
 
         rad0 = medium.get_radio('rad0')
         rad1 = medium.get_radio('rad1')
@@ -174,10 +173,6 @@ class Test(unittest.TestCase):
         cls.rule_ssid3.source = rad2.addresses[0]
         cls.rule_ssid3.bidirectional = True
         cls.rule_ssid3.enabled = True
-
-    @classmethod
-    def tearDownClass(cls):
-        IWD.clear_storage()
 
 if __name__ == '__main__':
     unittest.main(exit=True)
