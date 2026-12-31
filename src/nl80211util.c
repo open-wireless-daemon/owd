@@ -773,7 +773,8 @@ int nl80211_parse_supported_frequencies(struct l_genl_attr *band_freqs,
 }
 
 void nl80211_append_rsn_attributes(struct l_genl_msg *msg,
-						struct handshake_state *hs)
+						struct handshake_state *hs,
+						bool sae_wpa_version_2)
 {
 	uint32_t nl_cipher;
 	uint32_t nl_akm;
@@ -799,7 +800,7 @@ void nl80211_append_rsn_attributes(struct l_genl_msg *msg,
 	L_WARN_ON(!nl_akm);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_AKM_SUITES, 4, &nl_akm);
 
-	if (IE_AKM_IS_SAE(hs->akm_suite))
+	if (IE_AKM_IS_SAE(hs->akm_suite) && !sae_wpa_version_2)
 		wpa_version = NL80211_WPA_VERSION_3;
 	else if (hs->wpa_ie)
 		wpa_version = NL80211_WPA_VERSION_1;

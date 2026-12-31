@@ -104,4 +104,5 @@ int nl80211_parse_supported_frequencies(struct l_genl_attr *band_freqs,
 					struct band *band);
 
 void nl80211_append_rsn_attributes(struct l_genl_msg *msg,
-						struct handshake_state *hs);
+						struct handshake_state *hs,
+						bool sae_wpa_version_2);
