@@ -237,21 +237,24 @@ class Test(unittest.TestCase):
         self.wd.wait_for_object_condition(self.device[1], condition)
 
     def test_existing_hidden_network(self):
-        self.hapd_hidden.reload()
-        self.hapd_hidden.wait_for_event('AP-ENABLED')
+        self.device[1].autoconnect = False
         IWD.copy_to_storage("existingProfile.psk", "/tmp/ns0/", "ssidHidden.psk")
 
-        # Scan first so a network object exists, and its a known network
-        self.device[1].scan()
-        self.wd.wait_for_object_condition(self.device[1], 'obj.scanning == True')
-        self.wd.wait_for_object_condition(self.device[1], 'obj.scanning == False')
+        # The old profile lacks Hidden=true. Advertise the SSID until
+        # the enrollee has a network object, then hide it before PKEX.
+        self.hapd_hidden.set_value('ignore_broadcast_ssid', '0')
+        try:
+            self.hapd_hidden.reload()
+            self.hapd_hidden.wait_for_event('AP-ENABLED')
+            self.device[1].get_ordered_network('ssidHidden')
+        finally:
+            self.hapd_hidden.default()
+        self.hapd_hidden.wait_for_event('AP-ENABLED')
 
         self.start_iwd_pkex_configurator(self.device[0],
                                          hidden_ssid='ssidHidden')
 
-        self.device[1].autoconnect = False
         self.device[1].dpp_pkex_enroll('secret123', identifier="test")
-
 
         condition = 'obj.state == DeviceState.connected'
         self.wd.wait_for_object_condition(self.device[1], condition)
