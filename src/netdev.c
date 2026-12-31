@@ -1406,21 +1406,34 @@ static void netdev_ft_deauth_cb(struct l_genl_msg *msg, void *user_data)
 	netdev_cmd_disconnect_cb(msg, netdev);
 }
 
+static bool netdev_connect_active(const struct netdev *netdev)
+{
+	if (netdev->aborting || netdev->operational || !netdev->handshake)
+		return false;
+
+	if (!netdev->connect_cmd_id)
+		return netdev->connected;
+
+	/* ELL assigns an ID even while the request is still queued. */
+	return l_genl_family_request_sent(nl80211, netdev->connect_cmd_id);
+}
+
 static void netdev_deauthenticate_event(struct l_genl_msg *msg,
 							struct netdev *netdev)
 {
 	const struct mmpdu_header *hdr = NULL;
 	const struct mmpdu_deauthentication *deauth;
+	const uint8_t *aa;
 	uint16_t reason_code;
 	struct iovec iov;
 
 	l_debug("");
 
 	/*
-	 * If we got to the association phase, process the connect event
-	 * instead
+	 * This can precede the CMD_CONNECT ACK.  Once associated, process
+	 * the disconnect event instead.
 	 */
-	if (!netdev->connected || netdev->associated)
+	if (!netdev_connect_active(netdev) || netdev->associated)
 		return;
 
 	/*
@@ -1438,6 +1451,14 @@ static void netdev_deauthenticate_event(struct l_genl_msg *msg,
 
 	/* Ignore any locally generated frames */
 	if (!memcmp(hdr->address_2, netdev->addr, sizeof(netdev->addr)))
+		return;
+
+	/* The previous AP may send this before the kernel sees CMD_CONNECT. */
+	aa = netdev->handshake->aa;
+
+	if (!netdev->ap && !netdev->in_ft &&
+			(memcmp(hdr->address_2, aa, ETH_ALEN) ||
+			memcmp(hdr->address_3, aa, ETH_ALEN)))
 		return;
 
 	deauth = mmpdu_body(hdr);
@@ -2606,16 +2627,6 @@ static void parse_request_ies(struct netdev *netdev, const uint8_t *ies,
 static void netdev_driver_connected(struct netdev *netdev)
 {
 	netdev->connected = true;
-
-	/*
-	 * We register the eapol state machine here, in case the PAE
-	 * socket receives EAPoL packets before the nl80211 socket
-	 * receives the connected event.  The logical sequence of
-	 * events can be reversed (e.g. connect_event, then PAE data)
-	 * due to scheduling
-	 */
-	if (netdev->sm)
-		eapol_register(netdev->sm);
 }
 
 static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
@@ -2760,6 +2771,10 @@ static bool netdev_retry_owe(struct netdev *netdev)
 
 	connect_cmd = netdev_build_cmd_connect(netdev, netdev->handshake, NULL);
 
+	/* A late ACK for the rejected attempt must not clear the retry ID. */
+	if (netdev->connect_cmd_id)
+		l_genl_family_cancel(nl80211, netdev->connect_cmd_id);
+
 	netdev->connect_cmd_id = l_genl_family_send(nl80211, connect_cmd,
 						netdev_cmd_connect_cb, netdev,
 						NULL);
@@ -2783,28 +2798,14 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 	const uint8_t *resp_ies = NULL;
 	size_t resp_ies_len = 0;
 	struct handshake_state *hs = netdev->handshake;
+	const uint8_t *bssid = NULL;
 	bool timeout = false;
 	uint32_t timeout_reason = 0;
 
 	l_debug("");
 
-	if (netdev->aborting)
+	if (netdev->ignore_connect_event || !netdev_connect_active(netdev))
 		return;
-
-	if (netdev->ignore_connect_event)
-		return;
-
-	l_debug("aborting and ignore_connect_event not set, proceed");
-
-	/* Work around mwifiex which sends a Connect Event prior to the Ack */
-	if (netdev->connect_cmd_id)
-		netdev_driver_connected(netdev);
-
-	if (!netdev->connected) {
-		l_warn("Unexpected connection related event -- "
-				"is another supplicant running?");
-		return;
-	}
 
 	if (!l_genl_attr_init(&attr, msg)) {
 		l_debug("attr init failed");
@@ -2813,6 +2814,12 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 
 	while (l_genl_attr_next(&attr, &type, &len, &data)) {
 		switch (type) {
+		case NL80211_ATTR_MAC:
+			if (bssid || len != ETH_ALEN)
+				return;
+
+			bssid = data;
+			break;
 		case NL80211_ATTR_TIMED_OUT:
 			timeout = true;
 			break;
@@ -2836,6 +2843,17 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 			break;
 		}
 	}
+
+	if (bssid && memcmp(bssid, hs->aa, ETH_ALEN))
+		return;
+
+	/* Only failures may omit the BSSID. */
+	if (!bssid && status_code && !*status_code)
+		return;
+
+	/* A CONNECT result can precede the ACK, even on success. */
+	if (!netdev->connected)
+		netdev_driver_connected(netdev);
 
 	if (timeout) {
 		iwd_notice(IWD_NOTICE_CONNECT_TIMEOUT, "reason: %u",
@@ -2869,6 +2887,10 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 	/* AP Rejected the authenticate / associate */
 	if (!status_code || *status_code != 0)
 		goto error;
+
+	/* ASSOCIATE may have arrived before the CONNECT ACK. */
+	netdev->associated = true;
+	netdev->in_reassoc = false;
 
 	if (!ies)
 		goto process_resp_ies;
@@ -3113,6 +3135,45 @@ static void netdev_ensure_eapol_registered(struct netdev *netdev)
 	eapol_register(netdev->sm);
 }
 
+/*
+ * The kernel SME can report progress before acknowledging CMD_CONNECT.
+ * netdev_from_message() already matched the ifindex.  Check both ends of
+ * the exchange before reporting progress for this attempt.
+ */
+static bool netdev_connect_progress_matches(const struct netdev *netdev,
+						struct l_genl_msg *msg)
+{
+	const struct handshake_state *hs = netdev->handshake;
+	const struct mmpdu_header *hdr;
+	enum mpdu_management_subtype subtype;
+	struct iovec iov;
+
+	if (!netdev_connect_active(netdev))
+		return false;
+
+	/* Preserve the frame and timeout handling for userspace MLME. */
+	if (netdev->ap || netdev->in_ft)
+		return netdev->connected;
+
+	if (nl80211_parse_attrs(msg, NL80211_ATTR_FRAME, &iov,
+						NL80211_ATTR_UNSPEC) < 0)
+		return false;
+
+	hdr = mpdu_validate(iov.iov_base, iov.iov_len);
+	if (!hdr || memcmp(hdr->address_1, netdev->addr, ETH_ALEN) ||
+			memcmp(hdr->address_2, hs->aa, ETH_ALEN) ||
+			memcmp(hdr->address_3, hs->aa, ETH_ALEN))
+		return false;
+
+	subtype = hdr->fc.subtype;
+
+	if (l_genl_msg_get_command(msg) == NL80211_CMD_AUTHENTICATE)
+		return subtype == MPDU_MANAGEMENT_SUBTYPE_AUTHENTICATION;
+
+	return subtype == MPDU_MANAGEMENT_SUBTYPE_ASSOCIATION_RESPONSE ||
+		subtype == MPDU_MANAGEMENT_SUBTYPE_REASSOCIATION_RESPONSE;
+}
+
 static void netdev_authenticate_event(struct l_genl_msg *msg,
 							struct netdev *netdev)
 {
@@ -3126,14 +3187,8 @@ static void netdev_authenticate_event(struct l_genl_msg *msg,
 
 	l_debug("");
 
-	if (netdev->aborting)
+	if (!netdev_connect_progress_matches(netdev, msg))
 		return;
-
-	if (!netdev->connected) {
-		l_warn("Unexpected connection related event -- "
-				"is another supplicant running?");
-		return;
-	}
 
 	if (netdev->event_filter)
 		netdev->event_filter(netdev, NETDEV_EVENT_AUTHENTICATING,
@@ -3257,18 +3312,15 @@ static void netdev_associate_event(struct l_genl_msg *msg,
 
 	l_debug("");
 
-	if (!netdev->connected || netdev->aborting)
+	if (!netdev_connect_progress_matches(netdev, msg))
 		return;
 
 	if (netdev->event_filter)
 		netdev->event_filter(netdev, NETDEV_EVENT_ASSOCIATING,
 					NULL, netdev->user_data);
 
-	if (!netdev->ap && !netdev->in_ft) {
-		netdev->associated = true;
-		netdev->in_reassoc = false;
+	if (!netdev->ap && !netdev->in_ft)
 		return;
-	}
 
 	if (!l_genl_attr_init(&attr, msg)) {
 		l_debug("attr init failed");
@@ -3697,6 +3749,15 @@ static int netdev_begin_connection(struct netdev *netdev)
 			goto failed;
 
 		netdev->connect_cmd = NULL;
+
+		/*
+		 * Register the eapol state machine as soon as CMD_CONNECT is
+		 * queued.  The first EAPoL frame can be received before
+		 * both the CMD_CONNECT ack and the Connect event and has to
+		 * be kept until eapol_start() is called.
+		 */
+		if (netdev->sm)
+			eapol_register(netdev->sm);
 	}
 
 	/*
