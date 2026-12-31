@@ -104,6 +104,19 @@ struct netdev_ext_key_info {
 	struct eapol_frame frame[];
 };
 
+struct netdev_connect_params {
+	struct handshake_state *hs;
+	struct eapol_sm *sm;
+	struct auth_proto *ap;
+	struct owe_sm *owe_sm;
+	netdev_event_func_t event_filter;
+	netdev_connect_cb_t cb;
+	void *user_data;
+	uint32_t frequency;
+	int8_t rssi;
+	bool privacy;
+};
+
 struct netdev {
 	uint32_t index;
 	uint64_t wdev_id;
@@ -170,6 +183,7 @@ struct netdev {
 	struct l_io *pae_io;  /* for drivers without EAPoL over NL80211 */
 
 	struct l_genl_msg *connect_cmd;
+	struct netdev_connect_params *pending_reassoc;
 	struct l_genl_msg *auth_cmd;
 	struct wiphy_radio_work_item work;
 
@@ -684,6 +698,20 @@ static void netdev_set_rssi_level_idx(struct netdev *netdev)
 	netdev->cur_rssi_level_idx = new_level;
 }
 
+static bool netdev_can_process_rssi(const struct netdev *netdev)
+{
+	if (netdev->connected)
+		return true;
+
+	/*
+	 * The first CQM notification can precede both the CONNECT ACK and
+	 * event.  Ignore notifications while CONNECT is still queued.  Once
+	 * sent, station can remember a low signal until the link is ready.
+	 */
+	return netdev->connect_cmd_id &&
+		l_genl_family_request_sent(nl80211, netdev->connect_cmd_id);
+}
+
 static void netdev_cqm_event_rssi_value(struct netdev *netdev, int rssi_val)
 {
 	bool new_rssi_low;
@@ -692,7 +720,7 @@ static void netdev_cqm_event_rssi_value(struct netdev *netdev, int rssi_val)
 					netdev->low_signal_threshold_5ghz :
 					netdev->low_signal_threshold;
 
-	if (!netdev->connected)
+	if (!netdev_can_process_rssi(netdev))
 		return;
 
 	if (rssi_val > 127)
@@ -838,8 +866,27 @@ static void netdev_preauth_destroy(void *data)
 	l_free(state);
 }
 
+static void netdev_free_pending_reassoc(struct netdev *netdev)
+{
+	struct netdev_connect_params *params = netdev->pending_reassoc;
+
+	if (!params)
+		return;
+
+	if (params->sm)
+		eapol_sm_free(params->sm);
+	auth_proto_free(params->ap);
+	if (params->owe_sm)
+		owe_sm_free(params->owe_sm);
+	handshake_state_unref(params->hs);
+	l_free(params);
+	netdev->pending_reassoc = NULL;
+}
+
 static void netdev_connect_free(struct netdev *netdev)
 {
+	netdev_free_pending_reassoc(netdev);
+
 	if (netdev->work.id)
 		wiphy_radio_work_done(netdev->wiphy, netdev->work.id);
 
@@ -1173,7 +1220,7 @@ static void netdev_cqm_event_rssi_threshold(struct netdev *netdev,
 {
 	int event;
 
-	if (!netdev->operational)
+	if (!netdev_can_process_rssi(netdev))
 		return;
 
 	if (rssi_event != NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW &&
@@ -2603,8 +2650,60 @@ static void parse_request_ies(struct netdev *netdev, const uint8_t *ies,
 	handshake_state_set_supplicant_rsnxe(netdev->handshake, rsnxe);
 }
 
+static int netdev_cqm_rssi_update(struct netdev *netdev);
+
+static void netdev_set_connection(struct netdev *netdev,
+				const struct netdev_connect_params *params)
+{
+	bool reassoc = netdev->handshake != NULL;
+
+	if (reassoc) {
+		if (netdev->sm)
+			eapol_sm_free(netdev->sm);
+		handshake_state_unref(netdev->handshake);
+		netdev->associated = false;
+		netdev->operational = false;
+		netdev->connected = false;
+		netdev->in_reassoc = true;
+		netdev_rssi_polling_update(netdev);
+	}
+
+	netdev->handshake = params->hs;
+	netdev->sm = params->sm;
+	netdev->ap = params->ap;
+	netdev->owe_sm = params->owe_sm;
+	netdev->event_filter = params->event_filter;
+	netdev->connect_cb = params->cb;
+	netdev->user_data = params->user_data;
+	netdev->frequency = params->frequency;
+	netdev->privacy = params->privacy;
+	netdev->cur_rssi = params->rssi;
+	netdev->low_signal_threshold = LOW_SIGNAL_THRESHOLD;
+	netdev->low_signal_threshold_5ghz = LOW_SIGNAL_THRESHOLD_5GHZ;
+
+	if (netdev->rssi_levels_num)
+		netdev_set_rssi_level_idx(netdev);
+
+	netdev_cqm_rssi_update(netdev);
+
+	if (reassoc && netdev->event_filter)
+		netdev->event_filter(netdev, NETDEV_EVENT_REASSOCIATING,
+					params->hs, netdev->user_data);
+}
+
+static void netdev_accept_reassoc(struct netdev *netdev)
+{
+	_auto_(l_free) struct netdev_connect_params *params =
+				l_steal_ptr(netdev->pending_reassoc);
+
+	netdev_set_connection(netdev, params);
+}
+
 static void netdev_driver_connected(struct netdev *netdev)
 {
+	if (netdev->pending_reassoc)
+		netdev_accept_reassoc(netdev);
+
 	netdev->connected = true;
 
 	/*
@@ -2619,9 +2718,10 @@ static void netdev_driver_connected(struct netdev *netdev)
 }
 
 static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
-						struct handshake_state *hs,
+				const struct netdev_connect_params *params,
 						const uint8_t *prev_bssid)
 {
+	struct handshake_state *hs = params->hs;
 	struct netdev_handshake_state *nhs =
 		l_container_of(hs, struct netdev_handshake_state, super);
 	/*
@@ -2658,7 +2758,7 @@ static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
 	msg = l_genl_msg_new_sized(NL80211_CMD_CONNECT, 512);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_IFINDEX, 4, &netdev->index);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_WIPHY_FREQ,
-							4, &netdev->frequency);
+							4, &params->frequency);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_MAC, ETH_ALEN, hs->aa);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_SSID, hs->ssid_len, hs->ssid);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_AUTH_TYPE, 4, &auth_type);
@@ -2688,7 +2788,7 @@ static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
 		l_genl_msg_append_attr(msg, NL80211_ATTR_PREV_BSSID, ETH_ALEN,
 						prev_bssid);
 
-	if (netdev->privacy)
+	if (params->privacy)
 		l_genl_msg_append_attr(msg, NL80211_ATTR_PRIVACY, 0, NULL);
 
 	l_genl_msg_append_attr(msg, NL80211_ATTR_SOCKET_OWNER, 0, NULL);
@@ -2709,8 +2809,8 @@ static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
 					0, NULL);
 	}
 
-	if (netdev->owe_sm) {
-		owe_build_dh_ie(netdev->owe_sm, owe_dh_ie, &dh_ie_len);
+	if (params->owe_sm) {
+		owe_build_dh_ie(params->owe_sm, owe_dh_ie, &dh_ie_len);
 		c_iov = iov_ie_append(iov, n_iov, c_iov, owe_dh_ie, dh_ie_len);
 	}
 
@@ -2725,6 +2825,19 @@ static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
 	return msg;
 }
 
+static void netdev_reassoc_rejected(struct netdev *netdev)
+{
+	netdev_connect_cb_t cb = netdev->pending_reassoc->cb;
+	void *data = netdev->pending_reassoc->user_data;
+	uint16_t status = MMPDU_STATUS_CODE_UNSPECIFIED;
+
+	netdev_free_pending_reassoc(netdev);
+	wiphy_radio_work_done(netdev->wiphy, netdev->work.id);
+
+	if (cb)
+		cb(netdev, NETDEV_RESULT_ASSOCIATION_FAILED, &status, data);
+}
+
 static void netdev_cmd_connect_cb(struct l_genl_msg *msg, void *user_data)
 {
 	struct netdev *netdev = user_data;
@@ -2732,14 +2845,17 @@ static void netdev_cmd_connect_cb(struct l_genl_msg *msg, void *user_data)
 	netdev->connect_cmd_id = 0;
 
 	if (l_genl_msg_get_error(msg) >= 0) {
-		/*
-		 * connected should be false if the connect event hasn't come
-		 * in yet.  i.e. the CMD_CONNECT ack arrived first (typical).
-		 * Mark the connection as 'connected'
-		 */
-		if (!netdev->connected)
+		/* A CONNECT event can precede the command reply. */
+		if (!netdev->connected || netdev->pending_reassoc)
 			netdev_driver_connected(netdev);
 
+		return;
+	}
+
+	if (netdev->pending_reassoc) {
+		l_debug("Reassociation rejected: %s",
+				strerror(-l_genl_msg_get_error(msg)));
+		netdev_reassoc_rejected(netdev);
 		return;
 	}
 
@@ -2749,6 +2865,12 @@ static void netdev_cmd_connect_cb(struct l_genl_msg *msg, void *user_data)
 
 static bool netdev_retry_owe(struct netdev *netdev)
 {
+	struct netdev_connect_params params = {
+		.hs = netdev->handshake,
+		.frequency = netdev->frequency,
+		.privacy = netdev->privacy,
+		.owe_sm = netdev->owe_sm,
+	};
 	struct l_genl_msg *connect_cmd;
 
 	if (!owe_next_group(netdev->owe_sm))
@@ -2758,7 +2880,7 @@ static bool netdev_retry_owe(struct netdev *netdev)
 		netdev->event_filter(netdev, NETDEV_EVENT_ECC_GROUP_RETRY,
 					NULL, netdev->user_data);
 
-	connect_cmd = netdev_build_cmd_connect(netdev, netdev->handshake, NULL);
+	connect_cmd = netdev_build_cmd_connect(netdev, &params, NULL);
 
 	netdev->connect_cmd_id = l_genl_family_send(nl80211, connect_cmd,
 						netdev_cmd_connect_cb, netdev,
@@ -2782,7 +2904,7 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 	struct ie_tlv_iter iter;
 	const uint8_t *resp_ies = NULL;
 	size_t resp_ies_len = 0;
-	struct handshake_state *hs = netdev->handshake;
+	struct handshake_state *hs;
 	bool timeout = false;
 	uint32_t timeout_reason = 0;
 
@@ -2799,6 +2921,8 @@ static void netdev_connect_event(struct l_genl_msg *msg, struct netdev *netdev)
 	/* Work around mwifiex which sends a Connect Event prior to the Ack */
 	if (netdev->connect_cmd_id)
 		netdev_driver_connected(netdev);
+
+	hs = netdev->handshake;
 
 	if (!netdev->connected) {
 		l_warn("Unexpected connection related event -- "
@@ -3683,9 +3807,10 @@ struct rtnl_data {
 
 static int netdev_begin_connection(struct netdev *netdev)
 {
+	struct handshake_state *hs = netdev->pending_reassoc ?
+				netdev->pending_reassoc->hs : netdev->handshake;
 	struct netdev_handshake_state *nhs =
-		l_container_of(netdev->handshake,
-				struct netdev_handshake_state, super);
+		l_container_of(hs, struct netdev_handshake_state, super);
 
 	if (netdev->connect_cmd) {
 		netdev->connect_cmd_id = l_genl_family_send(nl80211,
@@ -3704,7 +3829,7 @@ static int netdev_begin_connection(struct netdev *netdev)
 	 * a non-randomized address connect, but if we are randomizing we need
 	 * to set it again as the address should have now changed.
 	 */
-	handshake_state_set_supplicant_address(netdev->handshake, netdev->addr);
+	handshake_state_set_supplicant_address(hs, netdev->addr);
 
 	if (netdev->ap && nhs->type == CONNECTION_TYPE_SOFTMAC) {
 		if (!auth_proto_start(netdev->ap))
@@ -3720,6 +3845,13 @@ static int netdev_begin_connection(struct netdev *netdev)
 	return 0;
 
 failed:
+	if (netdev->pending_reassoc) {
+		l_genl_msg_unref(netdev->connect_cmd);
+		netdev->connect_cmd = NULL;
+		netdev_reassoc_rejected(netdev);
+		return -EIO;
+	}
+
 	netdev_connect_failed(netdev, NETDEV_RESULT_ABORTED,
 					MMPDU_STATUS_CODE_UNSPECIFIED);
 	return -EIO;
@@ -3999,14 +4131,8 @@ static void netdev_cmd_set_cqm_cb(struct l_genl_msg *msg, void *user_data)
 static int netdev_cqm_rssi_update(struct netdev *netdev)
 {
 	struct l_genl_msg *msg;
-	struct netdev_handshake_state *nhs = l_container_of(netdev->handshake,
-				struct netdev_handshake_state, super);
 
-	/*
-	 * Fullmac cards handle roaming in firmware, there is no need to set
-	 * CQM thresholds
-	 */
-	if (nhs->type == CONNECTION_TYPE_FULLMAC)
+	if (wiphy_supports_firmware_roam(netdev->wiphy))
 		return 0;
 
 	l_debug("");
@@ -4035,6 +4161,18 @@ static int netdev_cqm_rssi_update(struct netdev *netdev)
 	return 0;
 }
 
+static void netdev_recheck_rssi_cb(const struct diagnostic_station_info *info,
+							void *user_data)
+{
+	struct netdev *netdev = user_data;
+
+	if (!info || !info->have_cur_rssi || !netdev->handshake ||
+			memcmp(info->addr, netdev->handshake->aa, ETH_ALEN))
+		return;
+
+	netdev_cqm_event_rssi_value(netdev, info->cur_rssi);
+}
+
 static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 					int threshold_5ghz)
 {
@@ -4042,6 +4180,7 @@ static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 					netdev->low_signal_threshold_5ghz :
 					netdev->low_signal_threshold;
 	int new = netdev->frequency > 4000 ? threshold_5ghz : threshold;
+	int ret;
 
 	if (current == new)
 		return -EALREADY;
@@ -4051,7 +4190,18 @@ static int netdev_set_signal_thresholds(struct netdev *netdev, int threshold,
 	netdev->low_signal_threshold = threshold;
 	netdev->low_signal_threshold_5ghz = threshold_5ghz;
 
-	return netdev_cqm_rssi_update(netdev);
+	ret = netdev_cqm_rssi_update(netdev);
+
+	/*
+	 * A low signal may have already armed the roam timer.  If the
+	 * signal equals the new threshold the driver may not report a
+	 * high event to cancel it.
+	 */
+	if (!ret && new < current && netdev->cur_rssi_low)
+		netdev_get_current_station(netdev, netdev_recheck_rssi_cb,
+								netdev, NULL);
+
+	return ret;
 }
 
 int netdev_lower_signal_threshold(struct netdev *netdev)
@@ -4072,7 +4222,7 @@ static bool netdev_connection_work_ready(struct wiphy_radio_work_item *item)
 
 	netdev->retry_auth = false;
 
-	if (mac_per_ssid) {
+	if (mac_per_ssid && !netdev->pending_reassoc) {
 		int ret = netdev_start_powered_mac_change(netdev);
 
 		if (!ret)
@@ -4216,12 +4366,18 @@ static void netdev_connect_common(struct netdev *netdev,
 	struct netdev_handshake_state *nhs = l_container_of(hs,
 				struct netdev_handshake_state, super);
 	struct l_genl_msg *cmd_connect = NULL;
-	struct eapol_sm *sm = NULL;
+	struct netdev_connect_params params = {
+		.hs = hs,
+		.event_filter = event_filter,
+		.cb = cb,
+		.user_data = user_data,
+		.frequency = bss->frequency,
+		.privacy = bss->capability & IE_BSS_CAP_PRIVACY,
+		.rssi = bss->signal_strength / 100,
+	};
 	bool is_rsn = hs->supplicant_ie != NULL;
 	const uint8_t *prev_bssid = prev_bss ? prev_bss->addr : NULL;
 
-	netdev->frequency = bss->frequency;
-	netdev->privacy = bss->capability & IE_BSS_CAP_PRIVACY;
 	handshake_state_set_authenticator_address(hs, bss->addr);
 
 	if (!is_rsn)
@@ -4229,12 +4385,12 @@ static void netdev_connect_common(struct netdev *netdev,
 
 	/* For OWE, always use the CMD_CONNECT path */
 	if (IE_AKM_IS_OWE(hs->akm_suite)) {
-		netdev->owe_sm = owe_sm_new(hs);
+		params.owe_sm = owe_sm_new(hs);
 		goto build_cmd_connect;
 	}
 
 	if (IE_AKM_IS_FILS(hs->akm_suite)) {
-		netdev->ap = fils_sm_new(hs, netdev_fils_tx_authenticate,
+		params.ap = fils_sm_new(hs, netdev_fils_tx_authenticate,
 						netdev_fils_tx_associate,
 						netdev_get_oci,
 						netdev);
@@ -4255,18 +4411,18 @@ static void netdev_connect_common(struct netdev *netdev,
 		goto build_cmd_connect;
 
 	if (nhs->type == CONNECTION_TYPE_SOFTMAC)
-		netdev->ap = sae_sm_new(hs, netdev_sae_tx_authenticate,
+		params.ap = sae_sm_new(hs, netdev_sae_tx_authenticate,
 					netdev_sae_tx_associate,
 					netdev);
 	else {
-		netdev->ap =
+		params.ap =
 			sae_sm_new(hs, netdev_external_auth_sae_tx_authenticate,
 					netdev_external_auth_sae_tx_associate,
 					netdev);
-		sae_sm_force_default_group(netdev->ap);
+		sae_sm_force_default_group(params.ap);
 	}
 
-	if (sae_sm_is_h2e(netdev->ap)) {
+	if (sae_sm_is_h2e(params.ap)) {
 		uint8_t own_rsnxe[20];
 
 		if (wiphy_get_rsnxe(netdev->wiphy,
@@ -4281,29 +4437,30 @@ static void netdev_connect_common(struct netdev *netdev,
 		goto done;
 
 build_cmd_connect:
-	cmd_connect = netdev_build_cmd_connect(netdev, hs, prev_bssid);
+	cmd_connect = netdev_build_cmd_connect(netdev, &params, prev_bssid);
 
 	if (!is_offload(hs) && (is_rsn || hs->settings_8021x)) {
-		sm = eapol_sm_new(hs);
+		params.sm = eapol_sm_new(hs);
 
 		if (nhs->type == CONNECTION_TYPE_8021X_OFFLOAD)
-			eapol_sm_set_require_handshake(sm, false);
+			eapol_sm_set_require_handshake(params.sm, false);
 	}
 done:
 	netdev->connect_cmd = cmd_connect;
-	netdev->event_filter = event_filter;
-	netdev->connect_cb = cb;
-	netdev->user_data = user_data;
-	netdev->handshake = hs;
-	netdev->sm = sm;
-	netdev->cur_rssi = bss->signal_strength / 100;
-	netdev->low_signal_threshold = LOW_SIGNAL_THRESHOLD;
-	netdev->low_signal_threshold_5ghz = LOW_SIGNAL_THRESHOLD_5GHZ;
 
-	if (netdev->rssi_levels_num)
-		netdev_set_rssi_level_idx(netdev);
+	if (prev_bssid && params.ap)
+		memcpy(params.ap->prev_bssid, prev_bssid, ETH_ALEN);
 
-	netdev_cqm_rssi_update(netdev);
+	/*
+	 * A FullMAC driver can refuse CONNECT with the old link intact.
+	 * Keep that link and its EAPoL state until the driver accepts the
+	 * request.  The kernel SME drops the old BSS before starting auth.
+	 */
+	if (prev_bssid && cmd_connect &&
+			!wiphy_supports_cmds_auth_assoc(netdev->wiphy))
+		netdev->pending_reassoc = l_memdup(&params, sizeof(params));
+	else
+		netdev_set_connection(netdev, &params);
 
 	if (!wiphy_has_ext_feature(netdev->wiphy,
 					NL80211_EXT_FEATURE_CAN_REPLACE_PTK0))
@@ -4432,33 +4589,14 @@ int netdev_reassociate(struct netdev *netdev, const struct scan_bss *target_bss,
 			netdev_event_func_t event_filter,
 			netdev_connect_cb_t cb, void *user_data)
 {
-	struct handshake_state *old_hs;
-	struct eapol_sm *old_sm;
-
-	old_sm = netdev->sm;
-	old_hs = netdev->handshake;
+	if (!netdev->operational || netdev->work.id)
+		return -EBUSY;
 
 	if (netdev_handshake_state_setup_connection_type(hs) < 0)
 		return -ENOTSUP;
 
-	netdev->associated = false;
-	netdev->operational = false;
-	netdev->connected = false;
-	netdev->in_reassoc = true;
-
 	netdev_connect_common(netdev, target_bss, orig_bss, hs,
 					event_filter, cb, user_data);
-
-	if (netdev->ap)
-		memcpy(netdev->ap->prev_bssid, orig_bss->addr, ETH_ALEN);
-
-	netdev_rssi_polling_update(netdev);
-
-	if (old_sm)
-		eapol_sm_free(old_sm);
-
-	if (old_hs)
-		handshake_state_unref(old_hs);
 
 	return 0;
 }
@@ -5740,7 +5878,8 @@ static void netdev_external_auth_event(struct l_genl_msg *msg,
 	struct iovec ssid;
 	uint32_t akm;
 	uint32_t action;
-	struct handshake_state *hs = netdev->handshake;
+	struct handshake_state *hs = netdev->pending_reassoc ?
+				netdev->pending_reassoc->hs : netdev->handshake;
 
 	if (L_WARN_ON(nl80211_parse_attrs(msg, NL80211_ATTR_AKM_SUITES, &akm,
 				NL80211_ATTR_EXTERNAL_AUTH_ACTION, &action,
@@ -5775,6 +5914,9 @@ static void netdev_external_auth_event(struct l_genl_msg *msg,
 		l_warn("Target BSSID mismatch");
 		goto error;
 	}
+
+	if (netdev->pending_reassoc)
+		netdev_accept_reassoc(netdev);
 
 	if (auth_proto_start(netdev->ap)) {
 		netdev->external_auth = true;

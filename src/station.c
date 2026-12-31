@@ -2420,26 +2420,31 @@ static void station_roam_retry(struct station *station)
 		station_roam_timeout_rearm(station, roam_retry_interval);
 }
 
-static void station_roam_failed(struct station *station)
+static void station_cancel_transition(struct station *station)
 {
-	l_debug("%u", netdev_get_ifindex(station->netdev));
-
 	l_queue_clear(station->roam_bss_list, l_free);
-
-	/*
-	 * If we attempted a reassociation or a fast transition, and ended up
-	 * here then we are now disconnected.
-	 */
-	if (station_is_roaming(station)) {
-		station_disassociated(station);
-		return;
-	}
 
 	/* Re-enable netconfig if needed, even on a failed roam */
 	if (station->netconfig_after_roam) {
 		station->netconfig_after_roam = false;
 		L_WARN_ON(!netconfig_after_roam(station));
 	}
+}
+
+static void station_roam_failed(struct station *station)
+{
+	l_debug("%u", netdev_get_ifindex(station->netdev));
+
+	/*
+	 * Once the driver has accepted the transition we can no longer
+	 * rely on the old association.
+	 */
+	if (station_is_roaming(station)) {
+		station_disassociated(station);
+		return;
+	}
+
+	station_cancel_transition(station);
 
 	/*
 	 * We were told by the AP to roam, but failed.  Try ourselves or
@@ -2487,6 +2492,14 @@ static void station_reassociate_cb(struct netdev *netdev,
 
 	l_debug("%u, result: %d", netdev_get_ifindex(station->netdev), result);
 
+	/* The driver refused CONNECT.  A wider scan won't help here. */
+	if (result == NETDEV_RESULT_ASSOCIATION_FAILED &&
+			netdev_get_is_operational(netdev)) {
+		station_cancel_transition(station);
+		station_roam_retry(station);
+		return;
+	}
+
 	if (station->state != STATION_STATE_ROAMING &&
 			station->state != STATION_STATE_FT_ROAMING)
 		return;
@@ -2504,21 +2517,9 @@ static int station_transition_reassociate(struct station *station,
 						struct scan_bss *bss,
 						struct handshake_state *new_hs)
 {
-	int ret;
-
-	ret = netdev_reassociate(station->netdev, bss, station->connected_bss,
+	return netdev_reassociate(station->netdev, bss, station->connected_bss,
 				new_hs, station_netdev_event,
 				station_reassociate_cb, station);
-	if (ret < 0)
-		return ret;
-
-	l_debug("");
-
-	station->connected_bss = bss;
-	station->preparing_roam = false;
-	station_enter_state(station, STATION_STATE_ROAMING);
-
-	return 0;
 }
 
 static bool bss_match_bssid(const void *a, const void *b)
@@ -2602,9 +2603,6 @@ static void station_preauthenticate_cb(struct netdev *netdev,
 		handshake_state_unref(new_hs);
 		station_roam_failed(station);
 	}
-
-	handshake_state_unref(station->hs);
-	station->hs = handshake_state_ref(new_hs);
 }
 
 static void station_transition_start(struct station *station);
@@ -2811,9 +2809,6 @@ static bool station_try_next_transition(struct station *station,
 		handshake_state_unref(new_hs);
 		return false;
 	}
-
-	handshake_state_unref(station->hs);
-	station->hs = handshake_state_ref(new_hs);
 
 	return true;
 }
@@ -3896,6 +3891,22 @@ static void station_event_roaming(struct station *station)
 	station_enter_state(station, STATION_STATE_FW_ROAMING);
 }
 
+static void station_event_reassociating(struct station *station,
+						struct handshake_state *hs)
+{
+	struct scan_bss *bss = network_bss_find_by_addr(
+					station->connected_network, hs->aa);
+
+	if (L_WARN_ON(!bss))
+		return;
+
+	handshake_state_unref(station->hs);
+	station->hs = handshake_state_ref(hs);
+	station->connected_bss = bss;
+	station->preparing_roam = false;
+	station_enter_state(station, STATION_STATE_ROAMING);
+}
+
 static void station_ecc_group_retry(struct station *station)
 {
 	struct network *network = station_get_connected_network(station);
@@ -3919,6 +3930,9 @@ static void station_netdev_event(struct netdev *netdev, enum netdev_event event,
 		break;
 	case NETDEV_EVENT_ASSOCIATING:
 		station_debug_event(station, "associating");
+		break;
+	case NETDEV_EVENT_REASSOCIATING:
+		station_event_reassociating(station, event_data);
 		break;
 	case NETDEV_EVENT_DISCONNECT_BY_AP:
 	case NETDEV_EVENT_DISCONNECT_BY_SME:
