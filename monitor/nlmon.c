@@ -240,6 +240,7 @@ static void print_packet(const struct timeval *tv, char ident,
 
 	if (tv) {
 		struct tm *tm;
+		char utc[32];
 
 		if (use_color()) {
 			n = sprintf(ts_str + ts_pos, "%s", COLOR_TIMESTAMP);
@@ -255,14 +256,19 @@ static void print_packet(const struct timeval *tv, char ident,
 			break;
 		case TIME_FORMAT_UTC:
 			tm = gmtime(&tv->tv_sec);
-			if (!tm) {
+			if (!tm || !strftime(utc, sizeof(utc),
+						"%b %d %H:%M:%S", tm)) {
 				n = sprintf(ts_str + ts_pos, "%s",
 						"Time error");
 				break;
 			}
 
-			n = strftime(ts_str + ts_pos, sizeof(ts_str) - ts_pos,
-					"%b %d %H:%M:%S", tm);
+			n = sprintf(ts_str + ts_pos, "%s.%06" PRId64,
+						utc, (int64_t)tv->tv_usec);
+
+			/* Keep the same space for command names in logs. */
+			if (!use_color())
+				col += strlen(".000000");
 			break;
 		default:
 			/* Should never happen */
@@ -299,6 +305,10 @@ static void print_packet(const struct timeval *tv, char ident,
 		int extra_len = extra ? strlen(extra) : 0;
 		int max_len = col - len - extra_len - ts_len - 3;
 
+		/* Leave room for the ellipsis on narrow terminals. */
+		if (max_len < 3)
+			max_len = 3;
+
 		n = snprintf(line + pos, max_len + 1, ": %s", text);
 		if (n > max_len) {
 			line[pos + max_len - 1] = '.';
@@ -331,8 +341,10 @@ static void print_packet(const struct timeval *tv, char ident,
 
 	if (ts_len > 0) {
 		printf("%s", line);
-		if (len < col)
+		if (len + ts_len + 1 < col)
 			print_space(col - len - ts_len - 1);
+		else
+			putchar(' ');
 		printf("%s%s\n", use_color() ? COLOR_TIMESTAMP : "", ts_str);
 	} else
 		printf("%s\n", line);
