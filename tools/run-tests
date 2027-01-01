@@ -20,6 +20,7 @@ from glob import glob
 from fnmatch import fnmatchcase
 from collections import deque
 from multiprocessing.connection import wait
+from socket import AF_UNIX, SOCK_DGRAM, socket
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import dbus.mainloop.glib
 
@@ -292,12 +293,28 @@ class Hostapd:
 		if Process.is_verbose('hostapd'):
 			args.append('-d')
 
-		self.process = ns.start_service(args)
+		self.process = ns.start_service(args,
+						request_stop=self._terminate)
 
 		self.process.wait_for_socket(self.global_ctrl_iface, 30)
 
 		for hapd in self.instances:
 			self.process.wait_for_socket(hapd.intf.ctrl_interface, 30)
+
+	def _terminate(self):
+		# SIGTERM can arrive between eloop's signal check and select().
+		# A control request stays readable until hostapd handles it.
+		try:
+			with TemporaryDirectory(dir='/tmp') as tmp, \
+					socket(AF_UNIX, SOCK_DGRAM) as ctrl:
+				# Use a pathname to cross network namespaces.
+				ctrl.bind(tmp + '/ctrl')
+				ctrl.settimeout(1)
+				ctrl.connect(self.global_ctrl_iface)
+				ctrl.send(b'TERMINATE')
+				return ctrl.recv(16) == b'OK\n'
+		except OSError:
+			return False
 
 	def attach_cli(self):
 		global config

@@ -88,7 +88,7 @@ class Process(subprocess.Popen):
 
 	def __init__(self, args, namespace=None, outfile=None, env=None,
 			check=False, cleanup=None, service=False, logfile=None,
-			log_pipe=None):
+			log_pipe=None, request_stop=None):
 		self.write_fds = []
 		self.io_watch = None
 		self.cleanup = cleanup
@@ -97,12 +97,13 @@ class Process(subprocess.Popen):
 		self.hup = False
 		self.killed = False
 		self.namespace = namespace
+		self.request_stop = request_stop
+		self.expected_exits = ()
 
 		if logfile is None:
 			logfile = args[0]
 			if os.path.dirname(logfile):
 				logfile = 'commands' + os.path.abspath(logfile)
-		self.stop_signal = None
 
 		if not shutil.which(args[0]):
 			raise Exception("%s is not found on system" % args[0])
@@ -315,10 +316,8 @@ class Process(subprocess.Popen):
 
 		self.killed = True
 		self.processes.discard(self)
-		# Some services (haveged) report a signal as a shell exit status.
-		sig = self.stop_signal
-		if self.service and Process.service_exit and (sig is None or
-				self.returncode not in (0, -sig, 128 + sig)):
+		if self.service and Process.service_exit and \
+				self.returncode not in self.expected_exits:
 			Process.service_exit(self.service, self.returncode)
 		self.write_fds = []
 
@@ -334,10 +333,18 @@ class Process(subprocess.Popen):
 
 	def _stop(self, sig):
 		# A descendant may keep stdout open after the service exits.
-		if self.poll() is None:
-			self.send_signal(sig)
-			if self.returncode is None:
-				self.stop_signal = sig
+		if self.poll() is not None:
+			return
+
+		if sig == signal.SIGTERM and self.request_stop and \
+							self.request_stop():
+			self.expected_exits = (0,)
+			return
+
+		self.send_signal(sig)
+		if self.returncode is None:
+			# haveged reports signals as shell exit statuses.
+			self.expected_exits = (0, -sig, 128 + sig)
 
 	# Override kill()
 	def kill(self, force=False):
