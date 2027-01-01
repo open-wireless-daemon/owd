@@ -2,8 +2,10 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -174,6 +176,41 @@ class Results(unittest.TestCase):
                 (directory / 'iwd').write_text('04:21:44.423555: ' + marker)
                 errors = self.integration(self.module())
                 self.assertTrue(any('IWD crash' in error for error in errors))
+
+    def test_monitor_diagnostics(self):
+        path = self.path / 'iwmon.zst'
+        path.write_bytes(subprocess.check_output(['zstd', '-qc'], input=b'normal'))
+        with patch.object(subprocess, 'run', wraps=subprocess.run) as run:
+            self.assertEqual(self.integration(self.module()), [])
+            self.assertNotIn('zstdgrep', [c.args[0][0] for c in run.call_args_list])
+
+        for data, error in [(b'AddressSanitizer: failure', 'Sanitizer diagnostic'),
+                            (b'Aborting (signal 6) [iwd]', 'IWD crash'),
+                            (b'++++++++ backtrace ++++++++', 'IWD crash')]:
+            with self.subTest(data=data):
+                path.write_bytes(subprocess.check_output(['zstd', '-qc'], input=data))
+                errors = self.integration(self.module())
+                self.assertIn(f'{error} in iwmon logs', errors)
+                self.assertTrue(any(e.startswith(f'{path}:1:') for e in errors), errors)
+
+    def test_monitor_locations(self):
+        paths = [self.path / 'processes' / name / 'iwmon.zst'
+                 for name in ('testA/one', 'testB/one', 'testC/one')]
+        traces = [b'ok\nAddressSanitizer: failure\n', b'clean\n',
+                  b'ok\n\n++++++++ backtrace ++++++++\n']
+        for path, data in zip(paths, traces):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(subprocess.check_output(['zstd', '-qc'], input=data))
+        errors = self.integration(self.module())
+        self.assertIn(f'{paths[0]}:2:AddressSanitizer', errors)
+        self.assertIn(f'{paths[2]}:3:++++++++ backtrace ++++++++', errors)
+        self.assertFalse(any(str(paths[1]) in e for e in errors))
+
+        # A successful search must not hide a damaged frame.
+        paths[1].write_bytes(paths[1].read_bytes()[:-4])
+        errors = runner.check_monitor_logs(paths)
+        self.assertIn('Failed to decompress iwmon logs', errors)
+        self.assertIn(f'{paths[0]}:2:AddressSanitizer', errors)
 
     def test_uncaught_callback(self):
         self.assertTrue(self.integration(

@@ -16,7 +16,7 @@ JOBS = '-j8'
 SANITIZER = re.compile(
     r'(AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|'
     r'runtime error:|Sanitizer:DEADLYSIGNAL)')
-IWD_CRASH = re.compile(r'Aborting \(signal \d+\) \[|\+{8} backtrace \+{8}')
+IWD_CRASH = re.compile(r'Aborting \(signal [0-9]+\) \[|\+{8} backtrace \+{8}')
 
 
 def run(command, log, cwd=None, *, deadline=None, terminal=False):
@@ -142,6 +142,42 @@ def check_report(path, expected, kernel):
     return errors
 
 
+def check_monitor_logs(paths):
+    pattern = f'{SANITIZER.pattern}|{IWD_CRASH.pattern}'
+    env = dict(os.environ, LC_ALL='C')
+    # Pipe the decoded traces straight to grep. Read through EOF even on
+    # a match so zstd can verify the checksum of every frame.
+    with subprocess.Popen(['zstd', '-qdc', '--', *paths],
+                          stdout=subprocess.PIPE) as decoder:
+        with decoder.stdout:
+            matches = subprocess.run(
+                ['grep', '-aEo', pattern], env=env, stdin=decoder.stdout,
+                stdout=subprocess.PIPE, text=True)
+    errors = []
+    if decoder.returncode:
+        errors.append('Failed to decompress iwmon logs')
+    if matches.returncode not in (0, 1):
+        errors.append('Failed to check iwmon logs')
+    if SANITIZER.search(matches.stdout):
+        errors.append('Sanitizer diagnostic in iwmon logs')
+    if IWD_CRASH.search(matches.stdout):
+        errors.append('IWD crash in iwmon logs')
+    if errors:
+        # zstdgrep runs grep per file and can miss decompression failures.
+        # Use it only to add filenames and line numbers to the first scan.
+        try:
+            locations = subprocess.run(
+                ['zstdgrep', '-aEHno', pattern, *paths], env=env,
+                stdout=subprocess.PIPE, text=True, errors='replace')
+        except OSError as exc:
+            errors.append(f'Failed to run zstdgrep: {exc}')
+        else:
+            errors.extend(locations.stdout.splitlines())
+            if locations.returncode not in (0, 1):
+                errors.append(f'zstdgrep exited with status {locations.returncode}')
+    return errors
+
+
 def check_integration(logs, expected, kernel=None):
     errors = check_report(logs / 'results.json', expected,
                           kernel or os.uname().release)
@@ -150,14 +186,20 @@ def check_integration(logs, expected, kernel=None):
     if not errors and re.search(
             r'uncaught exception|Traceback \(most recent call last\)', console):
         errors.append('Uncaught integration exception')
+    monitors = []
     for path in logs.rglob('*'):
         if not path.is_file() or path.name == 'results.json':
+            continue
+        if path.name == 'iwmon.zst':
+            monitors.append(path)
             continue
         text = path.read_text(errors='replace')
         if SANITIZER.search(text):
             errors.append(f'Sanitizer diagnostic: {path}')
         if IWD_CRASH.search(text):
             errors.append(f'IWD crash: {path}')
+    if monitors:
+        errors.extend(check_monitor_logs(monitors))
     return errors
 
 
@@ -217,7 +259,7 @@ def main():
         command = [python, '-u', os.environ['CI_INTEGRATION_RUNNER'],
                    '--testhome', str(tree), '--autotests', 'test*',
                    JOBS, '--timeout', '600',
-                   '--log', str(logs / 'processes'),
+                   '--log', str(logs / 'processes'), '--compress-iwmon',
                    '--result-format', 'json',
                    '--result', str(logs / 'results.json')]
         # ELL runs this file against OWD too, on the default medium.

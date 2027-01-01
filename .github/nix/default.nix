@@ -52,6 +52,7 @@ let
       packages.ell packages.owd
     ] ++ lib.optionals integration [
       peers ofono phonesim haveged iw dhcp radvd iputils nettools
+      (lib.getBin zstd)
     ] ++ lib.optional fullmac firmware;
     pathsToLink = [ "/bin" "/sbin" ];
   };
