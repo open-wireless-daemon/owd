@@ -52,6 +52,21 @@ test-logs/logs/.
 	console.log	Integration test output
 	processes/	Process logs by module and a shared dmesg log
 
+Each integration module pipes iwmon output directly to zstd.  Packet
+timestamps are in UTC.  Test separators go through the same pipe.
+To read a trace from an extracted log artifact, run
+
+	$ zstd -dc test-logs/logs/processes/testAP/connection_test/iwmon.zst
+
+The guest checks the compressor's exit status and scans decompressed
+traces for crash and sanitizer diagnostics.  If the scan fails, the
+guest runs zstdgrep to report the file and line number of each match.
+Line numbers refer to the decompressed text.
+
+To use the same logging mode locally, install zstd on the host and pass
+--compress-iwmon alongside --log to tools/test-runner.  Requesting
+verbose iwmon output keeps the plain text log.
+
 
 Running the tests locally
 =========================

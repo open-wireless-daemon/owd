@@ -30,6 +30,7 @@ OS:
 	13. wpa_supplicant	2.9
 	14. radvd		2.18
 	15. dhcpd
+	16. zstd (optional)
 
 Note: The version for hostapd is listed as 'recent'. Older hostapd versions
 will work but we are continually adopting new features from hostapd and using
@@ -157,6 +158,11 @@ Results and process logs identify each module by directory and name,
 e.g. testOWE/connection_test. External tests use the absolute directory
 path. With --log, the runner records the kernel log once in dmesg.
 Module start and finish times on the console use the same clock.
+
+With zstd installed on the host, pass --log <dir> --compress-iwmon
+to save each module's trace as iwmon.zst with UTC packet timestamps.
+Use zstd -dc to read the trace. Requesting verbose output with
+-v iwmon keeps the plain text log.
 
 Each test method has 600 seconds to run, including setUp and tearDown.
 To set a different limit, import timeout from utils and decorate the
