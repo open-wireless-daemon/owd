@@ -174,6 +174,8 @@ class RunnerCoreArgParse(ArgumentParser):
 		self.add_argument('--log', '-l',
 				type=os.path.abspath,
 				help='Directory for log files')
+		self.add_argument('--compress-iwmon', action='store_true',
+				help='Stream iwmon output to zstd with --log')
 		self.add_argument('--monitor', '-m',
 				type=os.path.abspath,
 				help='Enables iwmon output to file')

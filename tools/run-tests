@@ -26,7 +26,7 @@ import dbus.mainloop.glib
 from runner import Runner, test_path, unit_workdir
 from runner_results import ModuleResult, ReportingResult, ResultWriter, outcome
 from runner_results import module_output
-from utils import Process, Namespace, BarChart, cgroup, process_scope
+from utils import Process, Namespace, BarChart, cgroup, open_log, process_scope
 
 config = None
 intf_id = 0
@@ -823,7 +823,10 @@ def pre_test(ctx, test, module, methods):
 					'peer', 'name', 'eth1'], check=True)
 
 	if ctx.args.log:
-		ctx.start_service(['iwmon', '--nowiphy'])
+		args = ['iwmon', '--nowiphy']
+		if ctx.iwmon_pipe is not None:
+			args.extend(['--time-format', 'utc'])
+		ctx.start_service(args, log_pipe=ctx.iwmon_pipe)
 	elif ctx.args.monitor:
 		ctx.start_service(['iwmon'], outfile=ctx.args.monitor)
 
@@ -930,13 +933,14 @@ def run_autotest(ctx, test, module, methods):
 	finally:
 		post_test(ctx)
 
-def run_module(ctx, test, name, methods, group, progress, output):
+def run_module(ctx, test, name, methods, group, progress, output, iwmon_pipe):
 	(group / 'cgroup.procs').write_text('0')
 	os.dup2(output.fileno(), 1)
 	os.dup2(output.fileno(), 2)
 
 	ctx.suite, module = os.path.split(name)
 	ctx.progress = progress
+	ctx.iwmon_pipe = iwmon_pipe
 	Process.service_exit = ctx.service_exit
 	try:
 		test = runner.prepare_test(test)
@@ -979,17 +983,51 @@ class Worker:
 			output = stack.enter_context(NamedTemporaryFile(
 						dir=ctx.directory, delete=False))
 
+			# Keep zstd outside the worker cgroup. Even on timeout,
+			# stop all writers before waiting for the final frame.
+			iwmon_pipe = self.monitor_log(stack, ctx.args)
 			group = stack.enter_context(cgroup('worker-%d' % reader))
-			args = (ctx, test, name, methods, group, stream, output)
+			args = (ctx, test, name, methods, group, stream, output,
+								iwmon_pipe)
 			self.process = mp.Process(target=run_module, args=args)
 			self.start = time.monotonic()
 			self.report("[%.6f] Starting %s" % (self.start, name))
 			stack.callback(self.finished, output)
 			self.deadline = self.start + self.limit
 			self.process.start()
-			control.close()
 			stack.callback(self.stop)
+			control.close()
+			# Later workers must not inherit this write end.
+			if iwmon_pipe is not None:
+				iwmon_pipe.close()
 			self.stack = stack.pop_all()
+
+	def monitor_log(self, stack, args):
+		if not args.log or not args.compress_iwmon or \
+				args.unit_tests is not None or \
+				Process.is_verbose('iwmon', log=False):
+			return None
+
+		path = os.path.join(args.log, test_path(self.name), 'iwmon.zst')
+		cmd = ['zstd', '-q', '-1', '--single-thread', '-c']
+		with open_log(path, 'xb') as output:
+			proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+						stdout=output, text=True)
+		stack.enter_context(proc)
+		stack.callback(self.finish_log, proc)
+		return proc.stdin
+
+	def finish_log(self, proc):
+		proc.stdin.close()
+		try:
+			proc.wait(timeout=5)
+		except subprocess.TimeoutExpired:
+			proc.kill()
+			self.result.abort(None, "zstd timed out")
+			return
+		if proc.returncode:
+			self.result.abort(None, "zstd exited with status %d" %
+								proc.returncode)
 
 	def finished(self, output):
 		now = time.monotonic()
@@ -1261,19 +1299,20 @@ def main(args):
 	os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = ctx.dbus_address
 	return subprocess.run([args.start]).returncode == 0
 
-runner = Runner()
-try:
+if __name__ == '__main__':
+	runner = Runner()
 	try:
-		success = main(runner.args)
+		try:
+			success = main(runner.args)
+		finally:
+			for p in Process.processes.copy():
+				p.kill()
+
+		if success and runner.args.status_dir:
+			with open(runner.args.status_dir + '/passed', 'x'):
+				pass
 	finally:
-		for p in Process.processes.copy():
-			p.kill()
+		os.sync()
+		runner.stop()
 
-	if success and runner.args.status_dir:
-		with open(runner.args.status_dir + '/passed', 'x'):
-			pass
-finally:
-	os.sync()
-	runner.stop()
-
-sys.exit(0 if success else 1)
+	sys.exit(0 if success else 1)

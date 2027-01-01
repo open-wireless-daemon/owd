@@ -3,7 +3,6 @@ import subprocess
 import signal
 import fcntl
 import sys
-import traceback
 import shutil
 import dbus
 
@@ -69,6 +68,18 @@ def process_scope(name):
 			Process.cleanup_stack = previous
 			(group.parent / 'cgroup.procs').write_text('0')
 
+def open_log(path, mode='a'):
+	gid = int(os.environ.get('SUDO_GID', os.getgid()))
+	uid = int(os.environ.get('SUDO_UID', os.getuid()))
+	directory = os.path.dirname(path)
+	if not os.path.isdir(directory):
+		os.makedirs(directory, exist_ok=True)
+		os.chown(directory, uid, gid)
+
+	f = open(path, mode)
+	os.fchown(f.fileno(), uid, gid)
+	return f
+
 class Process(subprocess.Popen):
 	processes = set()
 	cleanup_stack = None
@@ -76,7 +87,8 @@ class Process(subprocess.Popen):
 	testargs = RunnerCoreArgParse().parse_args()
 
 	def __init__(self, args, namespace=None, outfile=None, env=None,
-			check=False, cleanup=None, service=False, logfile=None):
+			check=False, cleanup=None, service=False, logfile=None,
+			log_pipe=None):
 		self.write_fds = []
 		self.io_watch = None
 		self.cleanup = cleanup
@@ -107,23 +119,33 @@ class Process(subprocess.Popen):
 
 		self.service = logfile if service else None
 		if outfile:
-			self._append_outfile(outfile)
+			self.write_fds.append(open_log(outfile))
 
-		if self.testargs.log:
-			path = os.path.join(self.testargs.log, logfile)
-			self._append_outfile(path)
+		# Let the monitor write directly to zstd. Keep watching stderr
+		# for errors and hangup so service supervision is unchanged.
+		if log_pipe is not None:
+			self.write_fds.append(log_pipe)
+			stdout = log_pipe
+			stderr = subprocess.PIPE
+		else:
+			if self.testargs.log:
+				path = os.path.join(self.testargs.log, logfile)
+				self.write_fds.append(open_log(path))
+			stdout = subprocess.PIPE
+			stderr = subprocess.STDOUT
 
-		super().__init__(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-					env=env, cwd=os.getcwd())
+		super().__init__(args, stdout=stdout, stderr=stderr, env=env,
+							cwd=os.getcwd())
+		self.pipe = self.stderr if log_pipe is not None else self.stdout
 		self.processes.add(self)
 		if self.cleanup_stack is not None:
 			self.cleanup_stack.callback(self.kill)
 
 		# Set as non-blocking so read() in the IO callback doesn't block forever
-		fl = fcntl.fcntl(self.stdout, fcntl.F_GETFL)
-		fcntl.fcntl(self.stdout, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+		fl = fcntl.fcntl(self.pipe, fcntl.F_GETFL)
+		fcntl.fcntl(self.pipe, fcntl.F_SETFL, fl | os.O_NONBLOCK)
 
-		self.io_watch = GLib.io_add_watch(self.stdout, GLib.IO_IN |
+		self.io_watch = GLib.io_add_watch(self.pipe, GLib.IO_IN |
 						GLib.IO_HUP | GLib.IO_ERR, self.process_io)
 
 		print("Starting process {}".format(self.args))
@@ -189,11 +211,15 @@ class Process(subprocess.Popen):
 		written = set()
 		for proc in cls.processes:
 			cls._write_io(proc, sep, stdout=False)
-			written.update(Path(f.name) for f in proc.write_fds)
+			written.update(Path(f.name) for f in proc.write_fds
+							if isinstance(f.name, str))
 
 		# Include logs from commands that have already exited.
 		if cls.testargs.log:
 			for path in Path(cls.testargs.log).rglob('*'):
+				# Only the compressor can write to a zstd frame.
+				if path.suffix == '.zst':
+					continue
 				if path.is_file() and path not in written:
 					with path.open('a') as f:
 						f.write(sep)
@@ -221,25 +247,6 @@ class Process(subprocess.Popen):
 			self.cleanup_stack.callback(_raise_error, e)
 
 		return False
-
-	def _append_outfile(self, file):
-		gid = int(os.environ.get('SUDO_GID', os.getgid()))
-		uid = int(os.environ.get('SUDO_UID', os.getuid()))
-		dir = os.path.dirname(file)
-
-		if not os.path.isdir(dir):
-			os.makedirs(dir, exist_ok=True)
-			os.chown(dir, uid, gid)
-
-		try:
-			f = open(file, 'a')
-		except Exception as e:
-			traceback.print_exc()
-			sys.exit(0)
-
-		os.fchown(f.fileno(), uid, gid)
-
-		self.write_fds.append(f)
 
 	def _check_running(self, target):
 		# A process that has exited will never provide the target, so
@@ -319,7 +326,7 @@ class Process(subprocess.Popen):
 			GLib.source_remove(self.io_watch)
 			self.io_watch = None
 
-		self.stdout.close()
+		self.pipe.close()
 		if self.cleanup:
 			cleanup = self.cleanup
 			self.cleanup = None
