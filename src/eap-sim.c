@@ -126,8 +126,27 @@ struct eap_sim_handle {
 	uint32_t pkt_len;
 
 	struct iwd_sim_auth *auth;
+	int request_id;
 	unsigned int auth_watch;
 };
+
+static bool eap_sim_is_pending(struct eap_state *eap)
+{
+	struct eap_sim_handle *sim = eap_get_data(eap);
+
+	return sim->request_id >= 0;
+}
+
+static void eap_sim_cancel(struct eap_sim_handle *sim)
+{
+	if (sim->request_id >= 0) {
+		sim_auth_cancel_request(sim->auth, sim->request_id);
+		sim->request_id = -1;
+	}
+
+	l_free(sim->chal_pkt);
+	sim->chal_pkt = NULL;
+}
 
 static void eap_sim_clear_secrets(struct eap_sim_handle *sim)
 {
@@ -141,6 +160,8 @@ static void eap_sim_clear_secrets(struct eap_sim_handle *sim)
 static void eap_sim_free(struct eap_state *eap)
 {
 	struct eap_sim_handle *sim = eap_get_data(eap);
+
+	eap_sim_cancel(sim);
 
 	if (sim->auth)
 		sim_auth_unregistered_watch_remove(sim->auth, sim->auth_watch);
@@ -328,6 +349,8 @@ static void gsm_callback(const uint8_t *sres, const uint8_t *kc,
 	uint8_t *mac_pos;
 	bool r;
 
+	sim->request_id = -1;
+
 	if (!sres || !kc)
 		goto chal_error;
 
@@ -410,8 +433,8 @@ static void gsm_callback(const uint8_t *sres, const uint8_t *kc,
 	 * fatal, unrecoverable error
 	 */
 chal_fatal:
-	eap_method_error(eap);
 	sim->state = EAP_SIM_STATE_ERROR;
+	eap_method_error(eap);
 	return;
 
 chal_error:
@@ -482,7 +505,9 @@ static void handle_challenge(struct eap_state *eap, const uint8_t *pkt,
 	sim->chal_pkt = l_memdup(pkt, len);
 	sim->pkt_len = len;
 
-	if (sim_auth_run_gsm(sim->auth, sim->rands, 3, gsm_callback, eap) < 0) {
+	sim->request_id = sim_auth_run_gsm(sim->auth, sim->rands, 3,
+							gsm_callback, eap);
+	if (sim->request_id < 0) {
 		l_free(sim->chal_pkt);
 		sim->chal_pkt = NULL;
 		goto chal_error;
@@ -562,8 +587,8 @@ static void handle_notification(struct eap_state *eap, const uint8_t *pkt,
 		if (!eap_sim_derive_mac(EAP_TYPE_SIM, response, pos - response,
 				sim->k_aut, response + 12)) {
 			l_error("could not derive MAC");
-			eap_method_error(eap);
 			sim->state = EAP_SIM_STATE_ERROR;
+			eap_method_error(eap);
 			return;
 		}
 
@@ -631,6 +656,10 @@ static void auth_destroyed(void *data)
 	struct eap_state *eap = data;
 	struct eap_sim_handle *sim = eap_get_data(eap);
 
+	/* The provider cancels its operation before notifying watchers. */
+	sim->auth = NULL;
+	sim->request_id = -1;
+
 	/*
 	 * If AKA was already successful we can return. Also if the state
 	 * has been set to ERROR, then eap_method_error has already been called,
@@ -675,8 +704,7 @@ static bool eap_sim_reset_state(struct eap_state *eap)
 
 	l_free(sim->vlist);
 	sim->vlist = NULL;
-	l_free(sim->chal_pkt);
-	sim->chal_pkt = NULL;
+	eap_sim_cancel(sim);
 
 	memset(sim->nonce, 0, sizeof(sim->nonce));
 	eap_sim_clear_secrets(sim);
@@ -695,6 +723,7 @@ static bool eap_sim_load_settings(struct eap_state *eap,
 	 * required data.
 	 */
 	sim = l_new(struct eap_sim_handle, 1);
+	sim->request_id = -1;
 	eap_set_data(eap, sim);
 
 	sim->auth = iwd_sim_auth_find(true, false);
@@ -719,6 +748,7 @@ static struct eap_method eap_sim = {
 	.name = "SIM",
 	.free = eap_sim_free,
 	.handle_request = eap_sim_handle_request,
+	.is_pending = eap_sim_is_pending,
 	.check_settings = eap_sim_check_settings,
 	.load_settings = eap_sim_load_settings,
 	.get_identity = eap_sim_get_identity,

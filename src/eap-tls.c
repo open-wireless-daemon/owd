@@ -44,7 +44,7 @@ static bool eap_tls_tunnel_ready(struct eap_state *eap,
 	uint8_t iv[64];
 
 	eap_method_success(eap);
-	eap_tls_common_set_completed(eap);
+	eap_tls_common_complete(eap, true);
 
 	/* MSK, EMSK and IV derivation */
 	eap_tls_common_tunnel_prf_get_bytes(eap, true, "client EAP encryption",
