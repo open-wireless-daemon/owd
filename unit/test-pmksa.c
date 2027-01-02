@@ -79,10 +79,19 @@ static struct pmksa *make_pmksa()
 	return pmksa;
 }
 
+static void add_pmksa(uint64_t expiration)
+{
+	struct pmksa *p = make_pmksa();
+
+	p->expiration = expiration;
+	assert(!pmksa_cache_put(p));
+}
+
 static void test_pmksa(const void *data)
 {
 	struct pmksa *p;
 	struct pmksa **entries;
+	uint64_t now = l_time_now();
 	uint32_t used;
 
 	config = l_settings_new();
@@ -90,44 +99,21 @@ static void test_pmksa(const void *data)
 	__pmksa_set_config(config);
 	pmksa->init();
 
-	p = make_pmksa();
-	p->expiration = 20;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 15;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 32;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 48;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 102;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 55;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 41;
-	assert(!pmksa_cache_put(p));
-
-	p = make_pmksa();
-	p->expiration = 66;
-	assert(!pmksa_cache_put(p));
+	add_pmksa(now + 20 * L_USEC_PER_SEC);
+	add_pmksa(now + 15 * L_USEC_PER_SEC);
+	add_pmksa(now + 32 * L_USEC_PER_SEC);
+	add_pmksa(now + 48 * L_USEC_PER_SEC);
+	add_pmksa(now + 102 * L_USEC_PER_SEC);
+	add_pmksa(now + 55 * L_USEC_PER_SEC);
+	add_pmksa(now + 41 * L_USEC_PER_SEC);
+	add_pmksa(now + 66 * L_USEC_PER_SEC);
 
 	if (verbose)
 		print_cache();
 
 	entries = __pmksa_cache_get_all(&used);
 	assert(used == 7);
-	assert(entries[0]->expiration == 20);
+	assert(entries[0]->expiration == now + 20 * L_USEC_PER_SEC);
 
 	/* Reverse spa and aa */
 	p = pmksa_cache_get(entries[0]->aa, entries[0]->spa,
@@ -143,12 +129,12 @@ static void test_pmksa(const void *data)
 
 	entries = __pmksa_cache_get_all(&used);
 	assert(used == 6);
-	assert(entries[0]->expiration == 32);
+	assert(entries[0]->expiration == now + 32 * L_USEC_PER_SEC);
 
-	assert(pmksa_cache_expire(48) == 3);
+	assert(pmksa_cache_expire(now + 48 * L_USEC_PER_SEC) == 3);
 	entries = __pmksa_cache_get_all(&used);
 	assert(used == 3);
-	assert(entries[0]->expiration == 55);
+	assert(entries[0]->expiration == now + 55 * L_USEC_PER_SEC);
 
 	pmksa->exit();
 	l_settings_free(config);
