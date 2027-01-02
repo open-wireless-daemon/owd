@@ -16,7 +16,7 @@ class Test(unittest.TestCase):
         device = devices[0]
 
         device.autoconnect = True
-        device.scan(wait=False)
+        wd.wait_for_object_condition(device, 'obj.scanning')
 
         os.system('ip link set dev %s down' % device.name)
 
