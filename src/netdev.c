@@ -1577,7 +1577,6 @@ static void netdev_pmksa_driver_add(const struct pmksa *pmksa)
 {
 	struct l_genl_msg *msg;
 	struct netdev *netdev = netdev_find_by_address(pmksa->spa);
-	uint32_t expiration = (uint32_t)pmksa->expiration;
 
 	if (!netdev)
 		return;
@@ -1595,7 +1594,6 @@ static void netdev_pmksa_driver_add(const struct pmksa *pmksa)
 	l_genl_msg_append_attr(msg, NL80211_ATTR_MAC, ETH_ALEN, pmksa->aa);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_SSID,
 				pmksa->ssid_len, pmksa->ssid);
-	l_genl_msg_append_attr(msg, NL80211_ATTR_PMK_LIFETIME, 4, &expiration);
 	l_genl_msg_append_attr(msg, NL80211_ATTR_PMK,
 				pmksa->pmk_len, pmksa->pmk);
 
