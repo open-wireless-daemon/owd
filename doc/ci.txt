@@ -7,7 +7,9 @@ master branch.
 
 To select a different revision of the other project, choose "Run workflow"
 in the Actions tab and enter a branch, tag, commit ID or refs/pull/N/head.
-Reruns use the original pair of commits and fail if either is unavailable.
+The first attempt that pins both commits determines the pair for all
+reruns.  Earlier attempts may have stopped for approval before any jobs
+ran.  Once pinned, both commits must remain available for reruns.
 
 
 Test coverage
