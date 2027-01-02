@@ -106,7 +106,6 @@ let
       networking.firewall.enable = false;
       virtualisation = {
         memorySize = 4096;
-        cores = 2;
         diskSize = 8192;
         writableStore = false;
         # The driver uses a serial channel. Tests own all network devices.
@@ -129,8 +128,10 @@ let
       system.stateVersion = "26.05";
     };
     testScript = ''
-      machine.start()
-      machine.wait_for_unit("multi-user.target")
+      import runpy
+
+      runpy.run_path("${./vcpu.py}")["start_vm"](machine)
+
       status = 1
       try:
           status, output = machine.execute("${execute}", timeout=${toString (suiteTimeout + 300)})
