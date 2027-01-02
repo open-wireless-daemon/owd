@@ -20,7 +20,6 @@ from glob import glob
 from fnmatch import fnmatchcase
 from collections import deque
 from multiprocessing.connection import wait
-from socket import AF_UNIX, SOCK_DGRAM, socket
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import dbus.mainloop.glib
 
@@ -28,6 +27,7 @@ from runner import Runner, test_path, unit_workdir
 from runner_results import ModuleResult, ReportingResult, ResultWriter, outcome
 from runner_results import module_output
 from utils import Process, Namespace, BarChart, cgroup, open_log, process_scope
+from utils import terminate_via_ctrl
 
 config = None
 intf_id = 0
@@ -302,19 +302,7 @@ class Hostapd:
 			self.process.wait_for_socket(hapd.intf.ctrl_interface, 30)
 
 	def _terminate(self):
-		# SIGTERM can arrive between eloop's signal check and select().
-		# A control request stays readable until hostapd handles it.
-		try:
-			with TemporaryDirectory(dir='/tmp') as tmp, \
-					socket(AF_UNIX, SOCK_DGRAM) as ctrl:
-				# Use a pathname to cross network namespaces.
-				ctrl.bind(tmp + '/ctrl')
-				ctrl.settimeout(1)
-				ctrl.connect(self.global_ctrl_iface)
-				ctrl.send(b'TERMINATE')
-				return ctrl.recv(16) == b'OK\n'
-		except OSError:
-			return False
+		return terminate_via_ctrl(self.global_ctrl_iface)
 
 	def attach_cli(self):
 		global config

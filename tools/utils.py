@@ -11,6 +11,8 @@ from datetime import datetime
 from gi.repository import GLib
 from pathlib import Path
 from re import fullmatch
+from socket import AF_UNIX, SOCK_DGRAM, socket
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 from runner import RunnerCoreArgParse
@@ -79,6 +81,21 @@ def open_log(path, mode='a'):
 	f = open(path, mode)
 	os.fchown(f.fileno(), uid, gid)
 	return f
+
+def terminate_via_ctrl(path):
+	# SIGTERM can arrive between eloop's signal check and select().
+	# A control request stays readable until the daemon handles it.
+	try:
+		with TemporaryDirectory(dir='/tmp') as tmp, \
+				socket(AF_UNIX, SOCK_DGRAM) as ctrl:
+			# Use a pathname to cross network namespaces.
+			ctrl.bind(tmp + '/ctrl')
+			ctrl.settimeout(1)
+			ctrl.connect(path)
+			ctrl.send(b'TERMINATE')
+			return ctrl.recv(16) == b'OK\n'
+	except OSError:
+		return False
 
 class Process(subprocess.Popen):
 	processes = set()
