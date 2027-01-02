@@ -9,7 +9,7 @@ from unittest import SkipTest
 
 import binascii
 
-from utils import Process
+from utils import Process, terminate_via_ctrl
 
 ctrl_count = 0
 
@@ -43,8 +43,11 @@ class Wpas:
         if Process.is_verbose('wpa_supplicant-dbg'):
             cmd += ['-d']
 
-        self._remove_stale_socket(self.socket_path + '/' + ifname)
-        self.wpa_supplicant = ctx.start_service(cmd, cleanup=self._cleanup_sockets)
+        ctrl = self.socket_path + '/' + ifname
+        self._remove_stale_socket(ctrl)
+        self.wpa_supplicant = ctx.start_service(cmd,
+                        cleanup=self._cleanup_sockets,
+                        request_stop=lambda: terminate_via_ctrl(ctrl))
 
         self.p2p_peers = {}
         self.p2p_go_neg_requests = {}
