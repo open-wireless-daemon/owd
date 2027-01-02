@@ -1,9 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# Only the first attempt has a checkout of the companion's moving ref.
-# Reruns get both commit IDs from the first attempt's job history.
-if [[ $GITHUB_RUN_ATTEMPT == 1 ]]; then
+# Resolve the companion's moving ref only if no attempt has pinned it.
+if [[ ! -s source-revisions.txt ]]; then
 	for project in owd ell; do
 		sha=$(git -C "$project" rev-parse HEAD)
 		printf '%s_sha=%s\n' "$project" "$sha"

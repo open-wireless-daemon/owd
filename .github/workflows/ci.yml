@@ -40,27 +40,35 @@ jobs:
           ref: ${{ github.sha }}
           path: ${{ env.CI_PROJECT }}
           persist-credentials: false
+      # A fork PR can spend attempt 1 waiting for approval. Look for pins
+      # across all attempts. Step names survive full reruns even when the
+      # artifacts are deleted.
+      - name: Restore original source revisions
+        id: restore
+        if: github.run_attempt != 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh api --paginate "$run/jobs?filter=all&per_page=100" |
+            jq -rs '
+              [.[].jobs[].steps[]? | select(.conclusion == "success") |
+                .name | select(startswith("Pin OWD "))] | unique[] |
+              (capture("^Pin OWD (?<owd>[0-9a-f]{40}) and ELL (?<ell>[0-9a-f]{40})$") //
+                error("Invalid source revision pin")) |
+              "owd_sha=\(.owd)\nell_sha=\(.ell)"
+            ' > source-revisions.txt
+          if [[ -s source-revisions.txt ]]; then
+            echo 'found=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Resolve ELL revision
-        if: github.run_attempt == 1
+        if: steps.restore.outputs.found != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: open-wireless-daemon/ell
           ref: ${{ inputs.ell_ref || 'master' }}
           path: ell
           persist-credentials: false
-      # Full reruns can delete artifacts. The first attempt's step names
-      # survive, including the two validated SHAs in the upload step below.
-      - name: Restore original source revisions
-        if: github.run_attempt != 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          gh api --paginate "$run/attempts/1/jobs" --jq '
-            .jobs[].steps[]? | select(.conclusion == "success") |
-            .name | capture("^Pin OWD (?<owd>[0-9a-f]{40}) and ELL (?<ell>[0-9a-f]{40})$") |
-            "owd_sha=\(.owd)\nell_sha=\(.ell)"
-          ' > source-revisions.txt
       - name: Verify and export source revisions
         id: revisions
         run: bash "$CI_PROJECT/.github/scripts/revisions.sh" "$CI_PROJECT"
