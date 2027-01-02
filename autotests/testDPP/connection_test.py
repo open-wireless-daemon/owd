@@ -24,6 +24,18 @@ class Test(unittest.TestCase):
         condition = 'obj.state == DeviceState.connected'
         self.wd.wait_for_object_condition(self.device, condition)
 
+        # A queued quick scan used to put the station back into
+        # autoconnect just after it reported connected. Check the
+        # transitions through an explicit disconnect.
+        self.device.wait_for_event('connected')
+        self.device.disconnect()
+        condition = 'obj.state == DeviceState.disconnected'
+        self.wd.wait_for_object_condition(self.device, condition)
+
+        events = [event for event, _ in self.device.drain_events()]
+        self.assertNotIn('autoconnect_full', events)
+        self.assertIn('disconnecting', events)
+
     def test_iwd_as_enrollee_channel_switch(self):
         self.device.autoconnect = True
         self.hapd.reload()
