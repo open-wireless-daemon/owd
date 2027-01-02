@@ -28,7 +28,7 @@ class Test(unittest.TestCase):
         self.wd.wait_for_object_condition(self.wd,
                                     '"ssidEAP" not in [n.name for n in obj.list_known_networks()]')
 
-    def validate_connection(self, wd, *secrets):
+    def validate_connection(self, wd, *secrets, check_peap_sim=False):
         if secrets:
             psk_agent = PSKAgent(*secrets)
             wd.register_psk_agent(psk_agent)
@@ -51,6 +51,13 @@ class Test(unittest.TestCase):
 
         testutil.test_iface_operstate()
         testutil.test_ifaces_connected()
+
+        if check_peap_sim:
+            # Look back through hostapd's events before reauth clears them.
+            # Ignore retries of the outer Identity request before PEAP.
+            self.hostapd.wait_for_event(
+                    'CTRL-EVENT-EAP-PROPOSED-METHOD vendor=0 method=25',
+                    disallow=['CTRL-EVENT-EAP-RETRANSMIT'])
 
         self.hostapd.eapol_reauth(device.address)
 
@@ -185,7 +192,7 @@ class Test(unittest.TestCase):
                 self.copy_network('peap/ssidEAP-%s-SIM.8021x' % ver)
 
                 try:
-                    self.validate_connection(self.wd)
+                    self.validate_connection(self.wd, check_peap_sim=True)
                 except Exception as e:
                     # Catch an error here and print the actual PEAP combo that failed
                     traceback.print_exc()
