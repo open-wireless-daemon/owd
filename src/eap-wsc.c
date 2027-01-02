@@ -79,6 +79,7 @@ static struct l_key *dh5_prime;
 
 struct eap_wsc_state {
 	bool registrar;
+	bool have_uuid_e;
 	struct wsc_m1 *m1;
 	struct wsc_m2 *m2;
 	struct wsc_credential wpa2_cred;
@@ -1340,25 +1341,25 @@ static void eap_wsc_r_handle_m1(struct eap_state *eap,
 	uint8_t kdk[32];
 	struct wsc_session_key keys;
 	bool r;
-	uint8_t expected_enrollee_mac[6];
-	uint8_t expected_uuid_e[16];
-
-	memcpy(expected_enrollee_mac, wsc->m1->addr, 6);
-	memcpy(expected_uuid_e, wsc->m1->uuid_e, 16);
+	struct wsc_m1 m1;
 
 	/* Spec unclear what to do here, see comments in eap_wsc_send_nack */
-	if (wsc_parse_m1(pdu, len, wsc->m1) != 0) {
+	if (wsc_parse_m1(pdu, len, &m1) != 0) {
 		eap_wsc_send_nack(eap, WSC_CONFIGURATION_ERROR_NO_ERROR);
 		return;
 	}
 
-	if (memcmp(expected_enrollee_mac, wsc->m1->addr, 6) ||
-			memcmp(expected_uuid_e, wsc->m1->uuid_e, 16)) {
+	if (memcmp(wsc->m1->addr, m1.addr, 6) ||
+			(wsc->have_uuid_e &&
+			 memcmp(wsc->m1->uuid_e, m1.uuid_e, 16))) {
 		eap_wsc_send_nack(eap,
 			WSC_CONFIGURATION_ERROR_MULTIPLE_PBC_SESSIONS_DETECTED);
 		eap_method_error(eap);
 		return;
 	}
+
+	*wsc->m1 = m1;
+	wsc->have_uuid_e = true;
 
 	if (wsc->m1->state != WSC_STATE_NOT_CONFIGURED ||
 			!(wsc->m1->auth_type_flags &
@@ -1492,6 +1493,7 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 	uint8_t op;
 	uint8_t flags;
 	uint8_t *pdu;
+	L_AUTO_FREE_VAR(uint8_t *, reassembled) = NULL;
 	size_t pdu_len;
 	size_t rx_header_offset = 0;
 
@@ -1618,8 +1620,12 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 				goto invalid_frag;
 			}
 
-			pkt = wsc->rx_pdu_buf;
+			/* A message handler may complete EAP and free wsc. */
+			reassembled = l_steal_ptr(wsc->rx_pdu_buf);
+			pkt = reassembled;
 			len = wsc->rx_pdu_buf_len;
+			wsc->rx_pdu_buf_len = 0;
+			wsc->rx_pdu_buf_offset = 0;
 		}
 
 		break;
@@ -1665,13 +1671,6 @@ static void eap_wsc_handle_message(struct eap_state *eap,
 	case STATE_EXPECT_DONE:
 		eap_wsc_send_nack(eap, WSC_CONFIGURATION_ERROR_NO_ERROR);
 		return;
-	}
-
-	if (wsc->rx_pdu_buf) {
-		l_free(wsc->rx_pdu_buf);
-		wsc->rx_pdu_buf = NULL;
-		wsc->rx_pdu_buf_len = 0;
-		wsc->rx_pdu_buf_offset = 0;
 	}
 
 	return;
@@ -2047,8 +2046,13 @@ static bool eap_wsc_r_load_settings(struct eap_state *eap,
 	if (!wsc)
 		return false;
 
-	if (!load_hexencoded(settings, "UUID-E", wsc->m1->uuid_e, 16))
-		goto err;
+	/* With Probe Response offload we may first see UUID-E in M1. */
+	if (l_settings_has_key(settings, "WSC", "UUID-E")) {
+		if (!load_hexencoded(settings, "UUID-E", wsc->m1->uuid_e, 16))
+			goto err;
+
+		wsc->have_uuid_e = true;
+	}
 
 	if (!load_hexencoded(settings, "UUID-R", wsc->m2->uuid_r, 16))
 		goto err;

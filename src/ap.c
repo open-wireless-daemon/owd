@@ -140,6 +140,7 @@ struct sta_state {
 	struct l_idle *stop_handshake_work;
 	struct l_settings *wsc_settings;
 	uint8_t wsc_uuid_e[16];
+	bool wsc_uuid_e_present;
 	bool wsc_v2;
 	struct l_dhcp_lease *ip_alloc_lease;
 	bool ip_alloc_sent;
@@ -645,16 +646,16 @@ static void ap_set_rsn_info(struct ap_state *ap, struct ie_rsn_info *rsn)
 	rsn->group_cipher = ap->group_cipher;
 }
 
-static void ap_wsc_exit_pbc(struct ap_state *ap)
+static bool ap_wsc_exit_pbc(struct ap_state *ap)
 {
 	if (!ap->wsc_pbc_timeout)
-		return;
+		return false;
 
 	l_timeout_remove(ap->wsc_pbc_timeout);
 	ap->wsc_dpid = 0;
 	ap_update_beacon(ap);
 
-	ap_event(ap, AP_EVENT_PBC_MODE_EXIT, NULL);
+	return ap_event(ap, AP_EVENT_PBC_MODE_EXIT, NULL);
 }
 
 struct ap_pbc_record_expiry_data {
@@ -822,27 +823,8 @@ static size_t ap_write_wsc_ie(struct ap_state *ap,
 	size_t len = 0;
 
 	/* WSC IE */
-	if (type == MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE && client_frame) {
-		const uint8_t *from = client_frame->address_2;
+	if (type == MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE) {
 		struct wsc_probe_response wsc_pr = {};
-		const struct mmpdu_probe_request *req =
-			mmpdu_body(client_frame);
-		size_t req_ies_len = (void *) client_frame + client_frame_len -
-			(void *) req->ies;
-		ssize_t req_wsc_data_size;
-
-		/*
-		 * Process the client Probe Request WSC IE first as it may
-		 * cause us to exit "active PBC mode" and that will be
-		 * immediately reflected in our Probe Response WSC IE.
-		 */
-		wsc_data = ie_tlv_extract_wsc_payload(req->ies, req_ies_len,
-							&req_wsc_data_size);
-		if (wsc_data) {
-			ap_process_wsc_probe_req(ap, from, wsc_data,
-							req_wsc_data_size);
-			l_free(wsc_data);
-		}
 
 		wsc_pr.version2 = true;
 		wsc_pr.state = WSC_STATE_CONFIGURED;
@@ -1303,6 +1285,37 @@ static size_t ap_build_beacon_pr_tail(struct ap_state *ap,
 	return len;
 }
 
+static uint8_t *ap_build_probe_resp(struct ap_state *ap,
+					const struct mmpdu_header *req,
+					size_t req_len, size_t *out_len)
+{
+	static const uint8_t zero_addr[6] = {};
+	const enum mpdu_management_subtype type =
+					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE;
+	const uint8_t *dest = req ? req->address_2 : zero_addr;
+	size_t size = 512 + ap_get_extra_ies_len(ap, type, req, req_len);
+	uint8_t *resp = l_new(uint8_t, size);
+	size_t len;
+
+	len = ap_build_beacon_pr_head(ap, type, dest, resp, size);
+	len += ap_build_beacon_pr_tail(ap, type, req, req_len, resp + len,
+						size - len);
+	*out_len = len;
+	return resp;
+}
+
+static void ap_append_probe_resp(struct ap_state *ap, struct l_genl_msg *cmd)
+{
+	_auto_(l_free) uint8_t *resp = NULL;
+	size_t len;
+
+	if (!wiphy_supports_probe_resp_offload(netdev_get_wiphy(ap->netdev)))
+		return;
+
+	resp = ap_build_probe_resp(ap, NULL, 0, &len);
+	l_genl_msg_append_attr(cmd, NL80211_ATTR_PROBE_RESP, len, resp);
+}
+
 static void ap_set_beacon_cb(struct l_genl_msg *msg, void *user_data)
 {
 	int error = l_genl_msg_get_error(msg);
@@ -1343,6 +1356,7 @@ void ap_update_beacon(struct ap_state *ap)
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_PROBE_RESP, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_ASSOC_RESP, 0, "");
+	ap_append_probe_resp(ap, cmd);
 
 	if (l_genl_family_send(ap->nl80211, cmd, ap_set_beacon_cb, NULL, NULL))
 		return;
@@ -1613,9 +1627,12 @@ static void ap_start_eap_wsc(struct sta_state *sta)
 	 * WSC v2.0.5 Section 8.2: "The AP is allowed to send
 	 * EAP-Request/Identity to the station before EAPOL-Start is received
 	 * if a WSC IE is included in the (re)association request and the
-	 * WSC IE is version 2.0 or higher.
+	 * WSC IE is version 2.0 or higher."
+	 *
+	 * Without a PBC Probe Request we have no confirmation that the
+	 * enrollee is ready.  Wait for its EAPoL-Start in that case too.
 	 */
-	bool wait_for_eapol_start = !sta->wsc_v2;
+	bool wait_for_eapol_start = !sta->wsc_v2 || !sta->wsc_uuid_e_present;
 
 	sta->wsc_settings = l_settings_new();
 	l_settings_set_string(sta->wsc_settings, "Security", "EAP-Method",
@@ -1624,8 +1641,11 @@ static void ap_start_eap_wsc(struct sta_state *sta)
 				util_address_to_string(sta->addr));
 	l_settings_set_bytes(sta->wsc_settings, "WSC", "UUID-R",
 				ap->wsc_uuid_r, 16);
-	l_settings_set_bytes(sta->wsc_settings, "WSC", "UUID-E",
-				sta->wsc_uuid_e, 16);
+
+	if (sta->wsc_uuid_e_present)
+		l_settings_set_bytes(sta->wsc_settings, "WSC", "UUID-E",
+					sta->wsc_uuid_e, 16);
+
 	l_settings_set_uint(sta->wsc_settings, "WSC", "RFBand",
 				WSC_RF_BAND_2_4_GHZ);
 	l_settings_set_uint(sta->wsc_settings, "WSC", "ConfigurationMethods",
@@ -1710,6 +1730,8 @@ static void ap_associate_sta_cb(struct l_genl_msg *msg, void *user_data)
 {
 	struct sta_state *sta = user_data;
 	struct ap_state *ap = sta->ap;
+
+	sta->assoc_resp_cmd_id = 0;
 
 	if (l_genl_msg_get_error(msg) < 0) {
 		l_error("NEW_STATION/SET_STATION failed: %i",
@@ -2064,6 +2086,71 @@ static void ap_sta_set_assoc_ies(struct sta_state *sta, const uint8_t *ies,
 	}
 }
 
+static enum mmpdu_status_code ap_check_wsc_assoc(struct sta_state *sta,
+					const uint8_t *data, size_t len)
+{
+	struct ap_state *ap = sta->ap;
+	struct wiphy *wiphy = netdev_get_wiphy(ap->netdev);
+	struct wsc_association_request req;
+	struct ap_wsc_pbc_probe_record *record;
+
+	if (wsc_parse_association_request(data, len, &req) < 0)
+		return MMPDU_STATUS_CODE_INVALID_ELEMENT;
+
+	if (req.request_type != WSC_REQUEST_TYPE_ENROLLEE_OPEN_8021X)
+		return MMPDU_STATUS_CODE_INVALID_ELEMENT;
+
+	if (!ap->wsc_pbc_timeout) {
+		l_debug("WSC association from %s but we're not in PBC mode",
+			util_address_to_string(sta->addr));
+		return MMPDU_STATUS_CODE_UNSPECIFIED;
+	}
+
+	/*
+	 * For PBC the only Probe Request record must be the enrollee's.
+	 * With Probe Response offload we may have no record.  Only allow
+	 * this during P2P group formation, where GO negotiation has
+	 * already selected a single peer by its intended interface address.
+	 */
+	record = l_queue_peek_head(ap->wsc_pbc_probes);
+	if (record) {
+		if (memcmp(sta->addr, record->mac, 6)) {
+			l_debug("PBC session overlap on association from %s",
+				util_address_to_string(sta->addr));
+			return MMPDU_STATUS_CODE_UNSPECIFIED;
+		}
+
+		memcpy(sta->wsc_uuid_e, record->uuid_e, 16);
+	} else if (!wiphy_supports_probe_resp_offload(wiphy) ||
+			netdev_get_iftype(ap->netdev) != NETDEV_IFTYPE_P2P_GO ||
+			ap->authorized_macs_num != 1) {
+		l_debug("No PBC Probe Request from %s",
+			util_address_to_string(sta->addr));
+		return MMPDU_STATUS_CODE_UNSPECIFIED;
+	}
+
+	sta->wsc_uuid_e_present = record != NULL;
+	sta->wsc_v2 = req.version2;
+	return MMPDU_STATUS_CODE_SUCCESS;
+}
+
+/* As with ap_event(), return true if the AP was freed. */
+static bool ap_wsc_registration_start(struct sta_state *sta,
+					const uint8_t *ies, size_t ies_len)
+{
+	struct ap_state *ap = sta->ap;
+	struct ap_event_registration_start_data data = {
+		.mac = sta->addr,
+		.assoc_ies = ies,
+		.assoc_ies_len = ies_len,
+	};
+
+	if (ap_event(ap, AP_EVENT_REGISTRATION_START, &data))
+		return true;
+
+	return ap_wsc_exit_pbc(ap);
+}
+
 /*
  * This handles both the Association and Reassociation Request frames.
  * Association Request is documented in 802.11-2016 9.3.3.6 (frame format),
@@ -2207,65 +2294,12 @@ static void ap_assoc_reassoc(struct sta_state *sta, bool reassoc,
 
 	/* Is the client requesting RSNA establishment or WSC registration */
 	if (!rsn) {
-		struct wsc_association_request wsc_req;
-		struct ap_event_registration_start_data event_data;
-		struct ap_wsc_pbc_probe_record *record;
-
-		if (wsc_parse_association_request(wsc_data, wsc_data_len,
-							&wsc_req) < 0) {
-			status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
+		status = ap_check_wsc_assoc(sta, wsc_data, wsc_data_len);
+		if (status != MMPDU_STATUS_CODE_SUCCESS)
 			goto bad_frame;
-		}
 
-		if (wsc_req.request_type !=
-				WSC_REQUEST_TYPE_ENROLLEE_OPEN_8021X) {
-			status = MMPDU_STATUS_CODE_INVALID_ELEMENT;
-			goto bad_frame;
-		}
-
-		if (!ap->wsc_pbc_timeout) {
-			l_debug("WSC association from %s but we're not in "
-				"PBC mode", util_address_to_string(sta->addr));
-			status = MMPDU_STATUS_CODE_UNSPECIFIED;
-			goto bad_frame;
-		}
-
-		if (l_queue_isempty(ap->wsc_pbc_probes)) {
-			l_debug("%s tried to register as enrollee but we "
-				"don't have their Probe Request record",
-				util_address_to_string(sta->addr));
-			status = MMPDU_STATUS_CODE_UNSPECIFIED;
-			goto bad_frame;
-		}
-
-		/*
-		 * For PBC, the Enrollee must have sent the only PBC Probe
-		 * Request within the monitor time and walk time.
-		 */
-		record = l_queue_peek_head(ap->wsc_pbc_probes);
-		if (memcmp(sta->addr, record->mac, 6)) {
-			l_debug("Session overlap during %s's attempt to "
-				"register as WSC enrollee",
-				util_address_to_string(sta->addr));
-			status = MMPDU_STATUS_CODE_UNSPECIFIED;
-			goto bad_frame;
-		}
-
-		memcpy(sta->wsc_uuid_e, record->uuid_e, 16);
-		sta->wsc_v2 = wsc_req.version2;
-
-		event_data.mac = sta->addr;
-		event_data.assoc_ies = ies;
-		event_data.assoc_ies_len = ies_len;
-
-		if (ap_event(ap, AP_EVENT_REGISTRATION_START, &event_data))
+		if (ap_wsc_registration_start(sta, ies, ies_len))
 			return;
-
-		/*
-		 * Since we're starting the PBC Registration Protocol
-		 * we can now exit the "active PBC mode".
-		 */
-		ap_wsc_exit_pbc(ap);
 	} else {
 		if (rsn_info.mfpr && rsn_info.spp_a_msdu_required) {
 			status = MMPDU_STATUS_CODE_INVALID_RSNE_CAP;
@@ -2476,8 +2510,9 @@ static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
 	struct ie_tlv_iter iter;
 	const uint8_t *bssid = netdev_get_address(ap->netdev);
 	bool match = false;
-	uint32_t resp_len;
 	uint8_t *resp;
+	_auto_(l_free) uint8_t *wsc_data = NULL;
+	ssize_t wsc_len;
 
 	l_info("AP Probe Request from %s",
 		util_address_to_string(hdr->address_2));
@@ -2549,18 +2584,14 @@ static void ap_probe_req_cb(const struct mmpdu_header *hdr, const void *body,
 	if (!match)
 		return;
 
-	resp_len = 512 + ap_get_extra_ies_len(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr, body + body_len - (void *) hdr);
-	resp = l_new(uint8_t, resp_len);
-	len = ap_build_beacon_pr_head(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr->address_2, resp, resp_len);
-	len += ap_build_beacon_pr_tail(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					hdr, body + body_len - (void *) hdr,
-					resp + len, resp_len - len);
+	/* A PBC overlap must be reflected in the Probe Response. */
+	wsc_data = ie_tlv_extract_wsc_payload(req->ies, body_len - sizeof(*req),
+						&wsc_len);
+	if (wsc_data)
+		ap_process_wsc_probe_req(ap, hdr->address_2, wsc_data, wsc_len);
 
+	resp = ap_build_probe_resp(ap, hdr, body + body_len - (void *) hdr,
+					&len);
 	ap_send_mgmt_frame(ap, (struct mmpdu_header *) resp, len,
 				ap_probe_resp_cb, NULL);
 	l_free(resp);
@@ -2635,6 +2666,17 @@ static void ap_auth_reply(struct ap_state *ap, const uint8_t *dest,
 				ap_auth_reply_cb, NULL);
 }
 
+static bool ap_mac_is_authorized(struct ap_state *ap, const uint8_t *mac)
+{
+	unsigned int i;
+
+	for (i = 0; i < ap->authorized_macs_num; i++)
+		if (!memcmp(mac, ap->authorized_macs + i * 6, 6))
+			return true;
+
+	return !ap->authorized_macs_num;
+}
+
 /*
  * 802.11-2016 9.3.3.12 (frame format), 802.11-2016 11.3.4.3 and
  * 802.11-2016 12.3.3.2 (MLME/SME)
@@ -2654,18 +2696,9 @@ static void ap_auth_cb(const struct mmpdu_header *hdr, const void *body,
 			memcmp(hdr->address_3, bssid, 6))
 		return;
 
-	if (ap->authorized_macs_num) {
-		unsigned int i;
-
-		for (i = 0; i < ap->authorized_macs_num; i++)
-			if (!memcmp(from, ap->authorized_macs + i * 6,
-					6))
-				break;
-
-		if (i == ap->authorized_macs_num) {
-			ap_auth_reply(ap, from, MMPDU_STATUS_CODE_UNSPECIFIED);
-			return;
-		}
+	if (!ap_mac_is_authorized(ap, from)) {
+		ap_auth_reply(ap, from, MMPDU_STATUS_CODE_UNSPECIFIED);
+		return;
 	}
 
 	/* Only Open System authentication implemented here */
@@ -2839,8 +2872,6 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 		0xff, 0xff, 0xff, 0xff, 0xff, 0xff
 	};
 
-	static const uint8_t zero_addr[6] = { 0 };
-
 	for (i = 0, nl_ciphers_cnt = 0; i < 8; i++)
 		if (ap->ciphers & (1 << i))
 			nl_ciphers[nl_ciphers_cnt++] =
@@ -2863,6 +2894,7 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_PROBE_RESP, 0, "");
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_IE_ASSOC_RESP, 0, "");
+	ap_append_probe_resp(ap, cmd);
 
 	/* START_AP attrs */
 	l_genl_msg_append_attr(cmd, NL80211_ATTR_BEACON_INTERVAL, 4,
@@ -2887,22 +2919,6 @@ static struct l_genl_msg *ap_build_cmd_start_ap(struct ap_state *ap)
 	if (ap->chandef.center1_frequency)
 		l_genl_msg_append_attr(cmd, NL80211_ATTR_CENTER_FREQ1, 4,
 					&ap->chandef.center1_frequency);
-
-	if (wiphy_supports_probe_resp_offload(wiphy)) {
-		uint8_t probe_resp[head_len + tail_len];
-		uint8_t *ptr = probe_resp;
-
-		ptr += ap_build_beacon_pr_head(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					zero_addr, ptr, sizeof(probe_resp));
-		ptr += ap_build_beacon_pr_tail(ap,
-					MPDU_MANAGEMENT_SUBTYPE_PROBE_RESPONSE,
-					NULL, 0, ptr, sizeof(probe_resp) -
-					(ptr - probe_resp));
-
-		l_genl_msg_append_attr(cmd, NL80211_ATTR_PROBE_RESP,
-					ptr - probe_resp, probe_resp);
-	}
 
 	if (wiphy_has_ext_feature(wiphy,
 			NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211)) {
@@ -3003,9 +3019,11 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 	uint16_t len;
 	const void *data;
 	const uint8_t *mac = NULL;
-	const uint8_t *assoc_rsne;
+	const uint8_t *assoc_rsne = NULL;
 	const uint8_t *ies = NULL;
 	uint16_t ies_len = 0;
+	_auto_(l_free) uint8_t *wsc_data = NULL;
+	ssize_t wsc_len;
 
 	if (!l_genl_attr_init(&attr, msg))
 		return;
@@ -3028,21 +3046,33 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 		}
 	}
 
-	if (!mac || !ies || !ap_parse_new_station_ies(ies, ies_len,
-					&assoc_rsne, NULL) || !assoc_rsne)
+	if (!mac)
 		return;
 
-	/*
-	 * Softmac's should already have a station created. The above check
-	 * may also fail for softmac cards.
-	 */
+	/* On SoftMAC we already created the station during authentication. */
 	sta = l_queue_find(ap->sta_states, ap_sta_match_addr, mac);
 	if (sta)
 		return;
 
+	if (!ies || !ap_mac_is_authorized(ap, mac))
+		goto reject;
+
+	/* As in ap_assoc_reassoc(), ignore the RSNE during WSC. */
+	wsc_data = ie_tlv_extract_wsc_payload(ies, ies_len, &wsc_len);
+	if (!wsc_data && (!ap_parse_new_station_ies(ies, ies_len,
+					&assoc_rsne, NULL) || !assoc_rsne))
+		goto reject;
+
 	sta = l_new(struct sta_state, 1);
 	memcpy(sta->addr, mac, 6);
 	sta->ap = ap;
+
+	if (wsc_data && ap_check_wsc_assoc(sta, wsc_data, wsc_len) !=
+						MMPDU_STATUS_CODE_SUCCESS) {
+		l_free(sta);
+		goto reject;
+	}
+
 	ap_sta_set_assoc_ies(sta, ies, ies_len, assoc_rsne);
 	sta->aid = ++ap->last_aid;
 
@@ -3053,18 +3083,32 @@ static void ap_handle_new_station(struct ap_state *ap, struct l_genl_msg *msg)
 
 	l_queue_push_tail(ap->sta_states, sta);
 
-	if (ap->supports_ht)
+	if (wsc_data) {
+		if (ap_wsc_registration_start(sta, ies, ies_len))
+			return;
+	} else if (ap->supports_ht)
 		ap_update_beacon(ap);
 
 	msg = nl80211_build_set_station_unauthorized(
 					netdev_get_ifindex(ap->netdev), mac);
 
-	if (!l_genl_family_send(ap->nl80211, msg, ap_associate_sta_cb,
-								sta, NULL)) {
+	sta->assoc_resp_cmd_id = l_genl_family_send(ap->nl80211, msg,
+					ap_associate_sta_cb, sta, NULL);
+	if (!sta->assoc_resp_cmd_id) {
 		l_genl_msg_unref(msg);
 		l_error("Issuing SET_STATION failed");
 		ap_del_station(sta, MMPDU_REASON_CODE_UNSPECIFIED, true);
 	}
+
+	return;
+
+reject:
+	/* The driver has already associated the station. */
+	msg = nl80211_build_del_station(netdev_get_ifindex(ap->netdev), mac,
+				MMPDU_REASON_CODE_INVALID_IE,
+				MPDU_MANAGEMENT_SUBTYPE_DEAUTHENTICATION);
+	if (!l_genl_family_send(ap->nl80211, msg, NULL, NULL, NULL))
+		l_genl_msg_unref(msg);
 }
 
 static void ap_handle_del_station(struct ap_state *ap, struct l_genl_msg *msg)
