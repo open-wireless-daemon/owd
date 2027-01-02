@@ -699,13 +699,14 @@ class Device(IWDDBusAbstract):
 
         self._wait_for_async_op()
 
-    def _scan_and_wait(self, full_scan = False):
+    def _scan_and_wait(self, full_scan=False, frequencies=None):
         condition = 'not obj.scanning'
         IWD._wait_for_object_condition(self, condition)
 
         try:
-            # Do a full scan if instructed or if hostapd isn't being used
-            if full_scan or not ctx.hostapd:
+            if frequencies is not None:
+                self.debug_scan(frequencies)
+            elif full_scan or not ctx.hostapd:
                 self.scan()
             else:
                 self.debug_scan(ctx.get_frequencies())
@@ -717,7 +718,8 @@ class Device(IWDDBusAbstract):
         condition = 'not obj.scanning'
         IWD._wait_for_object_condition(self, condition)
 
-    def get_ordered_networks(self, scan_if_needed = True, full_scan = False, list = []):
+    def get_ordered_networks(self, scan_if_needed=True, full_scan=False,
+                             list=[], frequencies=None):
         '''Return the list of networks found in the most recent
            scan, sorted by their user interface importance
            score as calculated by iwd.  If the device is
@@ -746,7 +748,7 @@ class Device(IWDDBusAbstract):
             elif not scan_if_needed:
                 return None
 
-        self._scan_and_wait(full_scan)
+        self._scan_and_wait(full_scan, frequencies)
 
         for bus_obj in self._station.GetOrderedNetworks():
             ordered_network = OrderedNetwork(bus_obj, self._bus, self._namespace)
@@ -757,13 +759,15 @@ class Device(IWDDBusAbstract):
 
         return None
 
-    def get_ordered_network(self, network, scan_if_needed = True, full_scan = False):
+    def get_ordered_network(self, network, scan_if_needed=True, full_scan=False,
+                            frequencies=None):
         '''Returns a single network from ordered network call, or None if the
            network wasn't found. If the network is not found an exception is
            raised, this removes the need to extra asserts in autotests.
         '''
         def wait_for_network(self, network, scan_if_needed, full_scan):
-            networks = self.get_ordered_networks(scan_if_needed, full_scan, list=[network])
+            networks = self.get_ordered_networks(scan_if_needed, full_scan,
+                                                 list=[network], frequencies=frequencies)
 
             if not networks:
                 # No point in continuing if we aren't going to re-scan
@@ -830,6 +834,13 @@ class Device(IWDDBusAbstract):
         self._prop_proxy.Set(IWD_DEVICE_INTERFACE, 'Mode', 'station')
 
         IWD._wait_for_object_condition(self, "obj._properties['Mode'] == 'station'")
+
+    @property
+    def ap_frequency(self):
+        if self._properties['Mode'] != 'ap':
+            raise Exception('ap_frequency only supported in AP mode')
+
+        return self._ap.frequency
 
     @property
     def group_cipher(self):

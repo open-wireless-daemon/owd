@@ -70,7 +70,8 @@ class Test(unittest.TestCase):
                 self.assertIn(pairwise, dev1.pairwise_ciphers)
 
                 try:
-                    validate(wd, dev2, dev1, ssid, 'Password2', ip_checks=False)
+                    validate(wd, dev2, dev1, ssid, 'Password2',
+                             ip_checks=False, frequency=dev1.ap_frequency)
                 except:
                     raise Exception("Failed with pairwise=%s group=%s" % (pairwise, group))
                 finally:

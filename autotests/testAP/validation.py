@@ -4,9 +4,12 @@ from hostapd import HostapdCLI
 import testutil
 
 def validate(wd, sta_dev, ap_dev, ssid, passphrase,
-                sta_ip_info=None, ap_ip_info=None, ip_checks=True):
+                sta_ip_info=None, ap_ip_info=None, ip_checks=True, frequency=None):
     try:
-        network = sta_dev.get_ordered_network(ssid, full_scan=True)
+        if frequency is None:
+            network = sta_dev.get_ordered_network(ssid, full_scan=True)
+        else:
+            network = sta_dev.get_ordered_network(ssid, frequencies=[frequency])
 
         if network.type != NetworkType.psk:
             raise Exception("Network type mismatch")
