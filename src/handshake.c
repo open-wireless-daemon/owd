@@ -1250,7 +1250,7 @@ static struct pmksa *handshake_state_steal_pmksa(struct handshake_state *s)
 		pmksa = l_steal_ptr(s->pmksa);
 		s->have_pmksa = false;
 
-		if (l_time_after(now, pmksa->expiration)) {
+		if (!l_time_after(pmksa->expiration, now)) {
 			pmksa_cache_free(pmksa);
 			pmksa = NULL;
 		}
@@ -1258,7 +1258,8 @@ static struct pmksa *handshake_state_steal_pmksa(struct handshake_state *s)
 		return pmksa;
 	}
 
-	if (s->expiration && l_time_after(now, s->expiration)) {
+	/* A PMKID alone (e.g. from OWE) does not enable caching. */
+	if (!l_time_after(s->expiration, now)) {
 		s->expiration = 0;
 		return NULL;
 	}

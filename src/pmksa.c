@@ -131,6 +131,11 @@ struct pmksa *pmksa_cache_get(const uint8_t spa[static 6],
 done:
 	pmksa = cache.data[cache.used];
 
+	if (!l_time_after(pmksa->expiration, l_time_now())) {
+		pmksa_cache_free(pmksa);
+		return NULL;
+	}
+
 	l_debug("Returning entry with PMKID: "PMKID, PMKID_STR(pmksa->pmkid));
 
 	return pmksa;
