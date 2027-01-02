@@ -80,6 +80,7 @@ struct eap_method {
 				const uint8_t *pkt, size_t len);
 	void (*handle_retransmit)(struct eap_state *eap,
 				const uint8_t *pkt, size_t len);
+	bool (*is_pending)(struct eap_state *eap);
 	const char *(*get_identity)(struct eap_state *eap);
 
 	bool (*validate_identity)(struct eap_state *eap, const char *identity);
@@ -128,6 +129,7 @@ void eap_set_key_material(struct eap_state *eap,
 				const uint8_t *session_id, size_t session_len);
 
 void eap_start_complete_timeout(struct eap_state *eap);
+bool eap_method_is_pending(struct eap_state *eap);
 
 void eap_method_respond(struct eap_state *eap, uint8_t *buf, size_t len);
 void eap_method_new_request(struct eap_state *eap, uint8_t *buf, size_t len);

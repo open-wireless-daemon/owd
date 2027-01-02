@@ -45,9 +45,6 @@ static struct databuf *databuf_new(size_t capacity)
 {
 	struct databuf *databuf;
 
-	if (!capacity)
-		return NULL;
-
 	databuf = l_new(struct databuf, 1);
 	databuf->data = l_malloc(capacity);
 	databuf->capacity = capacity;
@@ -60,7 +57,7 @@ static void databuf_append(struct databuf *databuf, const uint8_t *data,
 {
 	size_t new_len;
 
-	if (!databuf)
+	if (!data_len)
 		return;
 
 	new_len = databuf->len + data_len;
@@ -98,15 +95,28 @@ enum eap_tls_flag {
 	EAP_TLS_FLAG_L    = 0x80,
 };
 
+enum eap_tls_method_state {
+	EAP_TLS_METHOD_STATE_ACTIVE,
+	EAP_TLS_METHOD_STATE_FINISHED,
+	EAP_TLS_METHOD_STATE_FAILED,
+};
+
+enum eap_tls_tx_state {
+	EAP_TLS_TX_STATE_IDLE,
+	EAP_TLS_TX_STATE_BUILDING,
+	EAP_TLS_TX_STATE_DEFERRED,
+};
+
 struct eap_tls_state {
 	enum eap_tls_version version_negotiated;
 
 	struct l_tls *tunnel;
 
-	bool method_completed:1;
-	bool phase2_failed:1;
+	enum eap_tls_method_state method_state;
+	enum eap_tls_tx_state tx_state;
 
 	struct databuf *plain_buf;
+	/* NULL means no reply. An empty buffer represents a cleartext ACK. */
 	struct databuf *tx_pdu_buf;
 	struct databuf *rx_pdu_buf;
 
@@ -137,8 +147,8 @@ static void __eap_tls_common_state_reset(struct eap_state *eap)
 	const char *peer_id;
 
 	eap_tls->version_negotiated = EAP_TLS_VERSION_NOT_NEGOTIATED;
-	eap_tls->method_completed = false;
-	eap_tls->phase2_failed = false;
+	eap_tls->method_state = EAP_TLS_METHOD_STATE_ACTIVE;
+	eap_tls->tx_state = EAP_TLS_TX_STATE_IDLE;
 	eap_tls->expecting_frag_ack = false;
 	eap_tls->tunnel_ready = false;
 
@@ -269,6 +279,10 @@ static void eap_tls_tunnel_data_send(const uint8_t *data, size_t data_len,
 	struct eap_state *eap = user_data;
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
 
+	/* An unsolicited close must not append to the replay cache. */
+	if (eap_tls->tx_state == EAP_TLS_TX_STATE_IDLE || !data_len)
+		return;
+
 	if (!eap_tls->tx_pdu_buf)
 		eap_tls->tx_pdu_buf = databuf_new(data_len);
 
@@ -280,6 +294,9 @@ static void eap_tls_tunnel_data_received(const uint8_t *data, size_t data_len,
 {
 	struct eap_state *eap = user_data;
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
+
+	if (!data_len)
+		return;
 
 	if (!eap_tls->plain_buf)
 		eap_tls->plain_buf = databuf_new(data_len);
@@ -298,7 +315,7 @@ static void eap_tls_tunnel_ready(const char *peer_identity, void *user_data)
 	if (eap_tls->ca_cert && !peer_identity) {
 		l_error("%s: TLS did not verify AP identity",
 			eap_get_method_name(eap));
-		eap_method_error(eap);
+		eap_tls->method_state = EAP_TLS_METHOD_STATE_FAILED;
 		return;
 	}
 
@@ -335,7 +352,8 @@ static void eap_tls_tunnel_disconnected(enum l_tls_alert_desc reason,
 	l_info("%s: Tunnel has disconnected with alert: %s",
 			eap_get_method_name(eap), l_tls_alert_to_str(reason));
 
-	eap_tls->method_completed = true;
+	if (eap_tls->method_state == EAP_TLS_METHOD_STATE_ACTIVE)
+		eap_tls->method_state = EAP_TLS_METHOD_STATE_FINISHED;
 	eap_tls->tunnel_ready = false;
 }
 
@@ -419,10 +437,11 @@ static bool needs_workaround(struct eap_state *eap)
 			!eap_tls->tunnel_ready;
 }
 
-static void eap_tls_send_response(struct eap_state *eap,
-					const uint8_t *pdu, size_t pdu_len)
+static void eap_tls_send_response(struct eap_state *eap)
 {
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
+	const uint8_t *pdu = eap_tls->tx_pdu_buf->data;
+	size_t pdu_len = eap_tls->tx_pdu_buf->len;
 	size_t msg_len = EAP_TLS_HEADER_LEN + pdu_len;
 	bool set_tls_msg_len = needs_workaround(eap);
 
@@ -462,7 +481,7 @@ static void eap_tls_send_response(struct eap_state *eap,
 	eap_tls_send_fragment(eap);
 }
 
-void eap_tls_common_send_empty_response(struct eap_state *eap)
+static void eap_tls_send_empty_response(struct eap_state *eap)
 {
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
 	uint8_t buf[EAP_TLS_HEADER_LEN + 7];
@@ -474,6 +493,45 @@ void eap_tls_common_send_empty_response(struct eap_state *eap)
 	buf[EAP_TLS_HEADER_OCTET_FLAGS + position] = eap_tls->version_negotiated;
 
 	eap_method_respond(eap, buf, EAP_TLS_HEADER_LEN + position);
+}
+
+static void eap_tls_finish_response(struct eap_state *eap)
+{
+	struct eap_tls_state *tls = eap_get_data(eap);
+	bool send = tls->tx_state != EAP_TLS_TX_STATE_IDLE && tls->tx_pdu_buf;
+
+	if (tls->method_state == EAP_TLS_METHOD_STATE_ACTIVE && !send &&
+						eap_method_is_pending(eap)) {
+		tls->tx_state = EAP_TLS_TX_STATE_DEFERRED;
+		return;
+	}
+
+	tls->tx_state = EAP_TLS_TX_STATE_IDLE;
+
+	if (send) {
+		if (tls->tx_pdu_buf->len)
+			eap_tls_send_response(eap);
+		else
+			eap_tls_send_empty_response(eap);
+	}
+
+	/* Completion can free both EAP instances. */
+	if (tls->method_state == EAP_TLS_METHOD_STATE_FAILED)
+		eap_method_error(eap);
+}
+
+void eap_tls_common_send_empty_response(struct eap_state *eap)
+{
+	struct eap_tls_state *tls = eap_get_data(eap);
+
+	if (tls->tx_state == EAP_TLS_TX_STATE_IDLE)
+		return;
+
+	if (!tls->tx_pdu_buf)
+		tls->tx_pdu_buf = databuf_new(0);
+
+	if (tls->tx_state == EAP_TLS_TX_STATE_DEFERRED)
+		eap_tls_finish_response(eap);
 }
 
 static int eap_tls_init_request_assembly(struct eap_state *eap,
@@ -570,7 +628,7 @@ static int eap_tls_init_request_assembly(struct eap_state *eap,
 
 static void eap_tls_send_fragmented_request_ack(struct eap_state *eap)
 {
-	eap_tls_common_send_empty_response(eap);
+	eap_tls_send_empty_response(eap);
 }
 
 static bool eap_tls_handle_fragmented_response_ack(struct eap_state *eap,
@@ -743,7 +801,7 @@ void eap_tls_common_handle_request(struct eap_state *eap,
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
 	uint8_t flags_version;
 
-	if (eap_tls->method_completed)
+	if (eap_tls->method_state != EAP_TLS_METHOD_STATE_ACTIVE)
 		return;
 
 	if (len < 1) {
@@ -806,6 +864,8 @@ void eap_tls_common_handle_request(struct eap_state *eap,
 	}
 
 proceed:
+	eap_tls->tx_state = EAP_TLS_TX_STATE_BUILDING;
+
 	if (eap_tls->tx_pdu_buf) {
 		/*
 		 * tx_pdu_buf is used for the re-transmission and needs to be
@@ -841,18 +901,7 @@ proceed:
 		eap_tls->rx_pdu_buf = NULL;
 	}
 
-	if (!eap_tls->tx_pdu_buf) {
-		if (eap_tls->phase2_failed)
-			goto error;
-
-		return;
-	}
-
-	eap_tls_send_response(eap, eap_tls->tx_pdu_buf->data,
-						eap_tls->tx_pdu_buf->len);
-
-	if (eap_tls->phase2_failed)
-		goto error;
+	eap_tls_finish_response(eap);
 
 	return;
 
@@ -889,15 +938,16 @@ void eap_tls_common_handle_retransmit(struct eap_state *eap,
 		return;
 	}
 
-	if (!eap_tls->tx_pdu_buf || !eap_tls->tx_pdu_buf->data ||
-						!eap_tls->tx_pdu_buf->len)
+	if (!eap_tls->tx_pdu_buf)
 		goto error;
 
-	if (EAP_TLS_HEADER_LEN + eap_tls->tx_pdu_buf->len > eap_get_mtu(eap))
+	if (!eap_tls->tx_pdu_buf->len)
+		eap_tls_send_empty_response(eap);
+	else if (EAP_TLS_HEADER_LEN + eap_tls->tx_pdu_buf->len >
+							eap_get_mtu(eap))
 		eap_tls_send_fragment(eap);
 	else
-		eap_tls_send_response(eap, eap_tls->tx_pdu_buf->data,
-						eap_tls->tx_pdu_buf->len);
+		eap_tls_send_response(eap);
 
 	return;
 
@@ -1124,18 +1174,20 @@ void eap_tls_common_set_keys(struct eap_state *eap,
 	eap_tls->client_key = client_key;
 }
 
-void eap_tls_common_set_completed(struct eap_state *eap)
+void eap_tls_common_complete(struct eap_state *eap, bool success)
 {
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
 
-	eap_tls->method_completed = true;
-}
+	if (eap_tls->method_state == EAP_TLS_METHOD_STATE_FAILED)
+		return;
 
-void eap_tls_common_set_phase2_failed(struct eap_state *eap)
-{
-	struct eap_tls_state *eap_tls = eap_get_data(eap);
+	if (success)
+		eap_tls->method_state = EAP_TLS_METHOD_STATE_FINISHED;
+	else
+		eap_tls->method_state = EAP_TLS_METHOD_STATE_FAILED;
 
-	eap_tls->phase2_failed = true;
+	if (eap_tls->tx_state != EAP_TLS_TX_STATE_BUILDING)
+		eap_tls_finish_response(eap);
 }
 
 enum eap_tls_version eap_tls_common_get_negotiated_version(
@@ -1169,7 +1221,13 @@ void eap_tls_common_tunnel_send(struct eap_state *eap, const uint8_t *data,
 {
 	struct eap_tls_state *eap_tls = eap_get_data(eap);
 
+	if (eap_tls->tx_state == EAP_TLS_TX_STATE_IDLE)
+		return;
+
 	l_tls_write(eap_tls->tunnel, data, data_len);
+
+	if (eap_tls->tx_state == EAP_TLS_TX_STATE_DEFERRED)
+		eap_tls_finish_response(eap);
 }
 
 void eap_tls_common_tunnel_close(struct eap_state *eap)

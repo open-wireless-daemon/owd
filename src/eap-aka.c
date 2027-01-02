@@ -108,8 +108,27 @@ struct eap_aka_handle {
 	uint32_t pkt_len;
 
 	struct iwd_sim_auth *auth;
+	int request_id;
 	unsigned int auth_watch;
 };
+
+static bool eap_aka_is_pending(struct eap_state *eap)
+{
+	struct eap_aka_handle *aka = eap_get_data(eap);
+
+	return aka->request_id >= 0;
+}
+
+static void eap_aka_cancel(struct eap_aka_handle *aka)
+{
+	if (aka->request_id >= 0) {
+		sim_auth_cancel_request(aka->auth, aka->request_id);
+		aka->request_id = -1;
+	}
+
+	l_free(aka->chal_pkt);
+	aka->chal_pkt = NULL;
+}
 
 static void eap_aka_clear_secrets(struct eap_aka_handle *aka)
 {
@@ -124,6 +143,8 @@ static void eap_aka_clear_secrets(struct eap_aka_handle *aka)
 static void eap_aka_free(struct eap_state *eap)
 {
 	struct eap_aka_handle *aka = eap_get_data(eap);
+
+	eap_aka_cancel(aka);
 
 	if (aka->auth)
 		sim_auth_unregistered_watch_remove(aka->auth, aka->auth_watch);
@@ -193,6 +214,8 @@ static void check_milenage_cb(const uint8_t *res, const uint8_t *ck,
 	size_t resp_len = aka->protected ? 44 : 40;
 	uint8_t response[EAP_SIM_ROUND(resp_len + 4)];
 	uint8_t *pos = response;
+
+	aka->request_id = -1;
 
 	if (auts) {
 		/*
@@ -298,8 +321,8 @@ static void check_milenage_cb(const uint8_t *res, const uint8_t *ck,
 	return;
 
 chal_fatal:
-	eap_method_error(eap);
 	aka->state = EAP_AKA_STATE_ERROR;
+	eap_method_error(eap);
 
 	return;
 
@@ -453,8 +476,9 @@ static void handle_challenge(struct eap_state *eap, const uint8_t *pkt,
 	/* Keep RAND for session ID derivation */
 	memcpy(aka->rand, rand, EAP_SIM_RAND_LEN);
 
-	if (sim_auth_check_milenage(aka->auth, rand, autn, check_milenage_cb,
-			eap) < 0) {
+	aka->request_id = sim_auth_check_milenage(aka->auth, rand, autn,
+						check_milenage_cb, eap);
+	if (aka->request_id < 0) {
 		l_free(aka->chal_pkt);
 		aka->chal_pkt = NULL;
 		goto chal_error;
@@ -533,8 +557,8 @@ static void handle_notification(struct eap_state *eap, const uint8_t *pkt,
 		if (!eap_sim_derive_mac(aka->type, response, pos - response,
 				aka->k_aut, response + 12)) {
 			l_error("could not derive MAC");
-			eap_method_error(eap);
 			aka->state = EAP_AKA_STATE_ERROR;
+			eap_method_error(eap);
 			return;
 		}
 
@@ -634,6 +658,10 @@ static void auth_destroyed(void *data)
 	struct eap_state *eap = data;
 	struct eap_aka_handle *aka = eap_get_data(eap);
 
+	/* The provider cancels its operation before notifying watchers. */
+	aka->auth = NULL;
+	aka->request_id = -1;
+
 	/*
 	 * If AKA was already successful we can return. Also if the state
 	 * has been set to ERROR, then eap_method_error has already been called,
@@ -689,6 +717,7 @@ static bool eap_aka_common_load_settings(struct eap_state *eap,
 	 * required data.
 	 */
 
+	aka->request_id = -1;
 	aka->auth = iwd_sim_auth_find(false, true);
 	if (!aka->auth)
 		return false;
@@ -733,8 +762,7 @@ static bool eap_aka_reset_state(struct eap_state *eap)
 
 	l_free(aka->kdf_in);
 	aka->kdf_in = NULL;
-	l_free(aka->chal_pkt);
-	aka->chal_pkt = NULL;
+	eap_aka_cancel(aka);
 
 	eap_aka_clear_secrets(aka);
 	memset(aka->autn, 0, sizeof(aka->autn));
@@ -748,6 +776,7 @@ static struct eap_method eap_aka = {
 	.name = "AKA",
 	.free = eap_aka_free,
 	.handle_request = eap_aka_handle_request,
+	.is_pending = eap_aka_is_pending,
 	.check_settings = eap_aka_check_settings,
 	.load_settings = eap_aka_load_settings,
 	.get_identity = eap_aka_get_identity,
@@ -760,6 +789,7 @@ static struct eap_method eap_aka_prime = {
 	.name = "AKA'",
 	.free = eap_aka_free,
 	.handle_request = eap_aka_handle_request,
+	.is_pending = eap_aka_is_pending,
 	.check_settings = eap_aka_check_settings,
 	.load_settings = eap_aka_prime_load_settings,
 	.get_identity = eap_aka_get_identity,
