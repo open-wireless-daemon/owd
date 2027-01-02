@@ -140,11 +140,27 @@ static void test_pmksa(const void *data)
 	l_settings_free(config);
 }
 
+static void test_expired_lookup(const void *data)
+{
+	struct pmksa *p = make_pmksa();
+	uint32_t used;
+
+	pmksa->init();
+	p->expiration = l_time_now();
+	assert(!pmksa_cache_put(p));
+
+	assert(!pmksa_cache_get(p->spa, p->aa, p->ssid, p->ssid_len, p->akm));
+	__pmksa_cache_get_all(&used);
+	assert(!used);
+	pmksa->exit();
+}
+
 int main(int argc, char *argv[])
 {
 	l_test_init(&argc, &argv);
 
 	l_test_add("PMKSA/basics", test_pmksa, NULL);
+	l_test_add("PMKSA/expired lookup", test_expired_lookup, NULL);
 
 	return l_test_run();
 }
