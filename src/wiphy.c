@@ -836,7 +836,7 @@ void wiphy_generate_address_from_ssid(struct wiphy *wiphy,
 	l_checksum_update(sha, ssid, ssid_len);
 	l_checksum_update(sha, wiphy->permanent_addr,
 				sizeof(wiphy->permanent_addr));
-	l_checksum_get_digest(sha, addr, mac_randomize_bytes);
+	l_checksum_get_digest(sha, addr, ETH_ALEN);
 
 	l_checksum_free(sha);
 
