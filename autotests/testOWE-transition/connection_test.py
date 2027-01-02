@@ -22,10 +22,10 @@ def transition_element(bssid, ssid, channel=None):
 
 class Test(unittest.TestCase):
 
-    def configure(self, name, *, open_peer=None, owe_peer=None,
+    def configure(self, name, *, visible=False, open_peer=None, owe_peer=None,
                   wrong_ssids=False, advertised_channel=None, second_pair=False):
         self.open_ssid = 'transition-' + name
-        self.owe_ssid = 'owe-hidden-' + name
+        self.owe_ssid = ('owe-' if visible else 'owe-hidden-') + name
         open_ie = transition_element(open_peer or self.hapd_owe.bssid,
                     'no-' + self.owe_ssid if wrong_ssids else self.owe_ssid,
                     advertised_channel)
@@ -33,6 +33,7 @@ class Test(unittest.TestCase):
                     self.owe_ssid if wrong_ssids else self.open_ssid)
         self.hapd_open.reconfigure(self.open_ssid, vendor_elements=open_ie)
         self.hapd_owe.reconfigure(self.owe_ssid, vendor_elements=owe_ie,
+                    ignore_broadcast_ssid='0' if visible else '1',
                     channel='3' if advertised_channel is not None else '1')
 
         if not second_pair:
@@ -108,6 +109,36 @@ class Test(unittest.TestCase):
 
         self.validate(self.wd, self.hapd_owe, autoconnect=True)
 
+    def test_owe_transition_visible(self):
+        self.configure('visible', visible=True)
+        self.validate(self.wd, self.hapd_owe)
+
+    def test_owe_transition_visible_cleanup(self):
+        self.configure('visible-cleanup', visible=True)
+
+        device = self.wd.list_devices(1)[0]
+        device.autoconnect = False
+        network = device.get_ordered_network(self.open_ssid, full_scan=True)
+        paths = network.network_object.extended_service_set
+        bssid = self.hapd_owe.bssid.replace(':', '')
+        owe_path = next(path for path in paths if path.endswith(bssid))
+
+        manager = self.wd._object_manager
+        self.assertIn(owe_path, manager.GetManagedObjects())
+        removed = []
+        match = manager.connect_to_signal('InterfacesRemoved',
+                            lambda path, interfaces: removed.append(path))
+        self.addCleanup(match.remove)
+
+        # Keep the same OWE BSS but point it at a different open network.
+        owe_ie = transition_element(self.hapd_open.bssid, self.open_ssid + '-2')
+        self.hapd_owe.reconfigure(self.owe_ssid, vendor_elements=owe_ie)
+
+        network = device.get_ordered_network(self.open_ssid, full_scan=True)
+        self.assertNotIn(owe_path, network.network_object.extended_service_set)
+        self.wd.wait_for_object_condition(removed, "'%s' in obj" % owe_path, max_wait=5)
+        self.assertNotIn(owe_path, manager.GetManagedObjects())
+
     # Open BSS has invalid BSSID in OWE transition element
     # Expected connection to Open BSS
     def test_owe_transition_invalid_open_bssid(self):
@@ -115,11 +146,21 @@ class Test(unittest.TestCase):
 
         self.validate(self.wd, self.hapd_open)
 
+    def test_owe_transition_visible_invalid_open_bssid(self):
+        self.configure('visible-bad-open', visible=True,
+                       open_peer='02:00:00:00:ff:00')
+        self.validate(self.wd, self.hapd_open)
+
     # OWE BSS has invalid BSSID in OWE transition element
     # Expected connection to Open BSS
     def test_owe_transition_invalid_owe_bssid(self):
         self.configure('bad-owe', owe_peer='02:00:00:00:ff:00')
 
+        self.validate(self.wd, self.hapd_open)
+
+    def test_owe_transition_visible_invalid_owe_bssid(self):
+        self.configure('visible-bad-owe', visible=True,
+                       owe_peer='02:00:00:00:ff:00')
         self.validate(self.wd, self.hapd_open)
 
     # No OWE hidden network exists

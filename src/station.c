@@ -490,26 +490,6 @@ static void station_print_scan_bss(const struct scan_bss *bss)
 			optional);
 }
 
-static const char *station_get_bss_path(struct station *station,
-						struct scan_bss *bss)
-{
-	enum security security;
-	char ssid[33];
-	const char *network_path;
-
-	memcpy(ssid, bss->ssid, bss->ssid_len);
-	ssid[bss->ssid_len] = '\0';
-
-	if (scan_bss_get_security(bss, &security) < 0)
-		return NULL;
-
-	network_path = iwd_network_get_path(station, ssid, security);
-	if (!network_path)
-		return NULL;
-
-	return __network_path_append_bss(network_path, bss);
-}
-
 static bool match_bss_path(const void *data, const void *user_data)
 {
 	const char *path1 = data;
@@ -518,17 +498,19 @@ static bool match_bss_path(const void *data, const void *user_data)
 	return !strcmp(path1, path2);
 }
 
-static bool station_unregister_bss(struct station *station,
-					struct scan_bss *bss)
+static void unregister_stale_bss(const void *key, void *value, void *user_data)
 {
-	const char *path = station_get_bss_path(station, bss);
+	const struct scan_bss *bss = key;
+	struct network *network = value;
+	struct station *station = user_data;
+	const char *path;
 
-	if (L_WARN_ON(!path))
-		return false;
+	if (network_bss_find_by_addr(network, bss->addr))
+		return;
 
-	l_queue_remove_if(station->affinities, match_bss_path, path);
-
-	return l_dbus_unregister_object(dbus_get_bus(), path);
+	path = network_bss_get_path(network, bss);
+	l_free(l_queue_remove_if(station->affinities, match_bss_path, path));
+	l_dbus_unregister_object(dbus_get_bus(), path);
 }
 
 static bool station_register_bss(struct network *network, struct scan_bss *bss)
@@ -558,6 +540,60 @@ static bool station_register_bss(struct network *network, struct scan_bss *bss)
 		return false;
 
 	return true;
+}
+
+static bool owe_transition_matches(const struct ie_owe_transition_info *info,
+						const struct scan_bss *bss)
+{
+	return info->ssid_len == bss->ssid_len &&
+			!memcmp(info->bssid, bss->addr, 6) &&
+			!memcmp(info->ssid, bss->ssid, bss->ssid_len);
+}
+
+static bool owe_has_open_pair(const struct scan_bss *owe,
+					const struct l_queue_entry *entry)
+{
+	const struct ie_owe_transition_info *info = owe->owe_trans;
+	const struct ie_owe_transition_info *beacon = NULL;
+	const struct scan_bss *open = NULL;
+
+	/* WFA OWE v1.1, section 2.2.1 requires distinct SSIDs. */
+	if (info->ssid_len == owe->ssid_len &&
+				!memcmp(info->ssid, owe->ssid, owe->ssid_len))
+		return false;
+
+	if (!memcmp(info->bssid, owe->addr, 6))
+		return false;
+
+	for (; entry; entry = entry->next) {
+		const struct scan_bss *bss = entry->data;
+		enum security security;
+
+		if (!bss->owe_trans || !(bss->capability & IE_BSS_CAP_ESS))
+			continue;
+
+		/*
+		 * The kernel may return a cached Probe Response alongside
+		 * a hidden Beacon for the same BSSID. If they disagree,
+		 * leave it to the directed scan to refresh the response.
+		 */
+		if (util_ssid_is_hidden(bss->ssid_len, bss->ssid)) {
+			if (scan_bss_addr_eq(bss, owe))
+				beacon = bss->owe_trans;
+
+			continue;
+		}
+
+		if (bss->rsne || !owe_transition_matches(info, bss) ||
+				!owe_transition_matches(bss->owe_trans, owe))
+			continue;
+
+		if (scan_bss_get_security(bss, &security) == 0 &&
+						security == SECURITY_NONE)
+			open = bss;
+	}
+
+	return open && (!beacon || owe_transition_matches(beacon, open));
 }
 
 /*
@@ -592,34 +628,21 @@ static struct network *station_add_seen_bss(struct station *station,
 	if (scan_bss_get_security(bss, &security) < 0)
 		return NULL;
 
+	if (security == SECURITY_NONE && bss->rsne &&
+					bss == station->connected_bss) {
+		network = station->connected_network;
+		goto add;
+	}
+
 	/* Hidden OWE transition network */
 	if (security == SECURITY_NONE && bss->rsne && bss->owe_trans) {
 		struct ie_owe_transition_info *info = bss->owe_trans;
-		/*
-		 * WiFi Alliance OWE Specification v1.1 - Section 2.2.1:
-		 *
-		 * "2. An OWE AP shall use two different SSIDs, one for OWE
-		 *     and one for Open"
-		 *
-		 * "4. The OWE BSS shall include the OWE Transition Mode element
-		 *     in all Beacon and Probe Response frames to encapsulate
-		 *     the BSSID and SSID of the Open BSS"
-		 *
-		 * Meaning the hidden SSID should not match the SSID in the
-		 * hidden network's OWE IE. Might as well restrict BSSID as well
-		 * to be safe.
-		 *
-		 * In addition this SSID must be a valid utf8 string otherwise
-		 * we could not look up the network. Note that this is not true
-		 * for the open BSS IE, it can be non-utf8.
-		 */
-		if (!util_ssid_is_utf8(info->ssid_len, info->ssid))
-			return NULL;
+		const struct l_queue_entry *entries;
 
-		if (!memcmp(info->ssid, bss->ssid, bss->ssid_len))
-			return NULL;
-
-		if (!memcmp(info->bssid, bss->addr, 6))
+		/* The open BSS may follow us in scan rank order. */
+		entries = l_queue_get_entries(station->bss_list);
+		if (!util_ssid_is_utf8(info->ssid_len, info->ssid) ||
+					!owe_has_open_pair(bss, entries))
 			return NULL;
 
 		memcpy(ssid, info->ssid, info->ssid_len);
@@ -646,6 +669,7 @@ static struct network *station_add_seen_bss(struct station *station,
 			network_get_ssid(network), security_to_str(security));
 	}
 
+add:
 	network_bss_add(network, bss);
 	station_register_bss(network, bss);
 
@@ -666,50 +690,43 @@ static bool bss_match(const void *a, const void *b)
 	return !memcmp(bss_a->ssid, bss_b->ssid, bss_a->ssid_len);
 }
 
-struct bss_expiration_data {
-	struct scan_bss *connected_bss;
-	uint64_t now;
-	const struct scan_freq_set *freqs;
+struct bss_merge_data {
 	struct station *station;
+	struct l_queue *new_bss_list;
+	const struct scan_freq_set *freqs;
+	uint64_t now;
 };
 
 #define SCAN_RESULT_BSS_RETENTION_TIME (30 * 1000000)
 
-static bool bss_free_if_expired(void *data, void *user_data)
+static bool merge_scan_bss(void *data, void *user_data)
 {
 	struct scan_bss *bss = data;
-	struct bss_expiration_data *expiration_data = user_data;
+	struct bss_merge_data *merge = user_data;
+	struct station *station = merge->station;
+	struct scan_bss *new_bss;
 
-	if (bss == expiration_data->connected_bss)
-		/* Do not expire the currently connected BSS. */
+	if (bss != station->connected_bss &&
+			scan_freq_set_contains(merge->freqs, bss->frequency) &&
+			!l_time_before(merge->now, bss->time_stamp +
+					SCAN_RESULT_BSS_RETENTION_TIME))
 		return false;
 
-	/* Keep any BSSes that are not on the frequency list */
-	if (!scan_freq_set_contains(expiration_data->freqs, bss->frequency))
+	new_bss = l_queue_find(merge->new_bss_list, bss_match, bss);
+	if (new_bss) {
+		if (bss == station->connected_bss)
+			station->connected_bss = new_bss;
+
 		return false;
+	}
 
-	if (l_time_before(expiration_data->now,
-			bss->time_stamp + SCAN_RESULT_BSS_RETENTION_TIME))
-		return false;
+	if (bss == station->connected_bss) {
+		l_warn("Connected BSS not in scan results");
+		bss->rank = 0;
+	}
 
-	station_unregister_bss(expiration_data->station, bss);
-
-	scan_bss_free(bss);
-
+	l_queue_push_tail(merge->new_bss_list, bss);
 	return true;
-}
-
-static void station_bss_list_remove_expired_bsses(struct station *station,
-					const struct scan_freq_set *freqs)
-{
-	struct bss_expiration_data data = {
-		.now = l_time_now(),
-		.connected_bss = station->connected_bss,
-		.freqs = freqs,
-		.station = station,
-	};
-
-	l_queue_foreach_remove(station->bss_list, bss_free_if_expired, &data);
 }
 
 struct nai_search {
@@ -884,43 +901,6 @@ static bool station_start_anqp(struct station *station, struct network *network,
 	return true;
 }
 
-static bool network_has_open_pair(struct network *network, struct scan_bss *owe)
-{
-	const struct l_queue_entry *entry;
-	struct ie_owe_transition_info *owe_info = owe->owe_trans;
-
-	for (entry = network_bss_list_get_entries(network); entry;
-				entry = entry->next) {
-		struct scan_bss *open = entry->data;
-		struct ie_owe_transition_info *open_info = open->owe_trans;
-
-		/* AP does not advertise owe transition */
-		if (!open_info)
-			continue;
-
-		/*
-		 * Check if this is an Open/Hidden pair:
-		 *
-		 * Open SSID equals the SSID in OWE IE
-		 * Open BSSID equals the BSSID in OWE IE
-		 *
-		 * OWE SSID equals the SSID in Open IE
-		 * OWE BSSID equals the BSSID in Open IE
-		 */
-		if (open->ssid_len == owe_info->ssid_len &&
-				open_info->ssid_len == owe->ssid_len &&
-				!memcmp(open->ssid, owe_info->ssid,
-					open->ssid_len) &&
-				!memcmp(open_info->ssid, owe->ssid,
-					owe->ssid_len) &&
-				!memcmp(open->addr, owe_info->bssid, 6) &&
-				!memcmp(open_info->bssid, owe->addr, 6))
-			return true;
-	}
-
-	return false;
-}
-
 static bool station_owe_transition_results(int err, struct l_queue *bss_list,
 					const struct scan_freq_set *freqs,
 					void *userdata)
@@ -946,7 +926,8 @@ static bool station_owe_transition_results(int err, struct l_queue *bss_list,
 			goto free;
 
 		/* Check if we have an open BSS that matches */
-		if (!network_has_open_pair(network, bss))
+		if (!owe_has_open_pair(bss,
+					network_bss_list_get_entries(network)))
 			goto free;
 
 		l_debug("Adding OWE transition network "MAC" to %s",
@@ -1071,6 +1052,19 @@ static bool bss_free_if_ssid_not_utf8(void *data, void *user_data)
 	return true;
 }
 
+static void save_bss_networks(const void *key, void *value, void *user_data)
+{
+	struct network *network = value;
+	struct l_hashmap *networks = user_data;
+	const struct l_queue_entry *entry;
+
+	for (entry = network_bss_list_get_entries(network); entry;
+							entry = entry->next)
+		l_hashmap_insert(networks, entry->data, network);
+
+	network_bss_list_clear(network);
+}
+
 /*
  * Used when scan results were obtained; either from scan running
  * inside station module or scans running in other state machines, e.g. wsc
@@ -1081,45 +1075,27 @@ void station_set_scan_results(struct station *station,
 					bool trigger_autoconnect)
 {
 	const struct l_queue_entry *bss_entry;
-	struct network *network;
 	struct process_network_data data;
+	struct l_hashmap *old_networks = l_hashmap_new();
+	struct l_queue *old_bss_list = station->bss_list;
+	struct bss_merge_data merge = {
+		.station = station,
+		.new_bss_list = new_bss_list,
+		.freqs = freqs,
+		.now = l_time_now(),
+	};
 
 	l_queue_foreach_remove(new_bss_list, bss_free_if_ssid_not_utf8, NULL);
 
-	while ((network = l_queue_pop_head(station->networks_sorted)))
-		network_bss_list_clear(network);
-
+	l_hashmap_foreach(station->networks, save_bss_networks, old_networks);
+	l_queue_clear(station->networks_sorted, NULL);
 	l_queue_clear(station->hidden_bss_list_sorted, NULL);
 
 	l_queue_destroy(station->autoconnect_list, NULL);
 	station->autoconnect_list = NULL;
 
-	station_bss_list_remove_expired_bsses(station, freqs);
-
-	for (bss_entry = l_queue_get_entries(station->bss_list); bss_entry;
-						bss_entry = bss_entry->next) {
-		struct scan_bss *old_bss = bss_entry->data;
-		struct scan_bss *new_bss;
-
-		new_bss = l_queue_find(new_bss_list, bss_match, old_bss);
-		if (new_bss) {
-			if (old_bss == station->connected_bss)
-				station->connected_bss = new_bss;
-
-			scan_bss_free(old_bss);
-
-			continue;
-		}
-
-		if (old_bss == station->connected_bss) {
-			l_warn("Connected BSS not in scan results");
-			station->connected_bss->rank = 0;
-		}
-
-		l_queue_push_tail(new_bss_list, old_bss);
-	}
-
-	l_queue_destroy(station->bss_list, NULL);
+	l_queue_foreach_remove(old_bss_list, merge_scan_bss, &merge);
+	station->bss_list = new_bss_list;
 
 	for (bss_entry = l_queue_get_entries(new_bss_list); bss_entry;
 						bss_entry = bss_entry->next) {
@@ -1138,7 +1114,9 @@ void station_set_scan_results(struct station *station,
 		station_start_anqp(station, network, bss);
 	}
 
-	station->bss_list = new_bss_list;
+	l_hashmap_foreach(old_networks, unregister_stale_bss, station);
+	l_hashmap_destroy(old_networks, NULL);
+	l_queue_destroy(old_bss_list, bss_free);
 
 	data.station = station;
 	data.freqs = freqs;
