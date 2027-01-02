@@ -423,6 +423,7 @@ struct phase2_method_ops {
 								size_t len);
 	void (*destroy)(struct phase2_method *phase2);
 	void (*reset)(struct phase2_method *phase2);
+	bool (*is_pending)(struct phase2_method *phase2);
 };
 
 static void eap_ttls_phase2_credentials_destroy(
@@ -723,7 +724,7 @@ static bool eap_ttls_phase2_mschapv2_handle_success(struct eap_state *eap,
 	return true;
 
 error:
-	eap_tls_common_set_phase2_failed(eap);
+	eap_tls_common_complete(eap, false);
 
 	return false;
 }
@@ -734,7 +735,7 @@ static bool eap_ttls_phase2_mschapv2_handle_error(struct eap_state *eap,
 {
 	l_error("TTLS Tunneled-MSCHAPv2: Authentication failed.");
 
-	eap_tls_common_set_phase2_failed(eap);
+	eap_tls_common_complete(eap, false);
 
 	return false;
 }
@@ -814,15 +815,10 @@ static void eap_ttls_phase2_eap_complete(enum eap_result result,
 {
 	struct eap_state *eap = user_data;
 
-	eap_tls_common_set_completed(eap);
+	if (result == EAP_RESULT_SUCCESS)
+		eap_method_success(eap);
 
-	if (result != EAP_RESULT_SUCCESS) {
-		eap_tls_common_set_phase2_failed(eap);
-
-		return;
-	}
-
-	eap_method_success(eap);
+	eap_tls_common_complete(eap, result == EAP_RESULT_SUCCESS);
 }
 
 static bool eap_ttls_phase2_eap_load_settings(struct eap_state *eap,
@@ -895,11 +891,17 @@ static void eap_ttls_phase2_eap_reset(struct phase2_method *phase2)
 	eap_reset(phase2->state);
 }
 
+static bool eap_ttls_phase2_eap_is_pending(struct phase2_method *phase2)
+{
+	return eap_method_is_pending(phase2->state);
+}
+
 static const struct phase2_method_ops phase2_eap_ops = {
 	.init = eap_ttls_phase2_eap_init,
 	.handle_avp = eap_ttls_phase2_eap_handle_avp,
 	.destroy = eap_ttls_phase2_eap_destroy,
 	.reset = eap_ttls_phase2_eap_reset,
+	.is_pending = eap_ttls_phase2_eap_is_pending,
 };
 
 static bool eap_ttls_tunnel_ready(struct eap_state *eap,
@@ -1141,6 +1143,13 @@ error:
 	return false;
 }
 
+static bool eap_ttls_is_pending(struct eap_state *eap)
+{
+	struct phase2_method *phase2 = eap_tls_common_get_variant_data(eap);
+
+	return phase2->ops->is_pending && phase2->ops->is_pending(phase2);
+}
+
 static struct eap_method eap_ttls = {
 	.request_type = EAP_TYPE_TTLS,
 	.exports_msk = true,
@@ -1148,6 +1157,7 @@ static struct eap_method eap_ttls = {
 
 	.handle_request = eap_tls_common_handle_request,
 	.handle_retransmit = eap_tls_common_handle_retransmit,
+	.is_pending = eap_ttls_is_pending,
 	.reset_state = eap_tls_common_state_reset,
 	.free = eap_tls_common_state_free,
 

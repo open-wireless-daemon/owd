@@ -233,14 +233,21 @@ void eap_method_new_request(struct eap_state *eap, uint8_t *buf, size_t len)
 	eap_send_packet(eap, EAP_CODE_REQUEST, ++eap->last_id, buf, len);
 }
 
+bool eap_method_is_pending(struct eap_state *eap)
+{
+	return eap->method && eap->method->is_pending &&
+						eap->method->is_pending(eap);
+}
+
 static void eap_complete_timeout(struct l_timeout *timeout, void *user_data)
 {
 	struct eap_state *eap = user_data;
+	bool success = eap->method_success && !eap_method_is_pending(eap);
 
 	eap->complete_timeout = NULL;
 
-	eap->complete(eap->method_success ? EAP_RESULT_SUCCESS :
-			EAP_RESULT_TIMEOUT, eap->user_data);
+	eap->complete(success ? EAP_RESULT_SUCCESS : EAP_RESULT_TIMEOUT,
+							eap->user_data);
 }
 
 void eap_start_complete_timeout(struct eap_state *eap)
@@ -303,6 +310,10 @@ void __eap_handle_request(struct eap_state *eap, uint16_t id,
 
 		goto unsupported_method;
 	}
+
+	/* Keep the identifier of the outstanding request until its reply. */
+	if (eap_method_is_pending(eap))
+		return;
 
 	retransmit = id == eap->last_id ? true : false;
 	eap->last_id = id;
@@ -575,7 +586,9 @@ void eap_rx_packet(struct eap_state *eap, const uint8_t *pkt, size_t len)
 		if (eap->authenticator)
 			goto invalid;
 
-		if (eap->discard_success_and_failure)
+		if (eap->discard_success_and_failure ||
+				(code == EAP_CODE_SUCCESS &&
+						eap_method_is_pending(eap)))
 			return;
 
 		l_timeout_remove(eap->complete_timeout);

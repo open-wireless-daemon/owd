@@ -106,10 +106,9 @@ static void eap_peap_phase2_complete(enum eap_result result, void *user_data)
 		eap_tls_common_tunnel_close(eap);
 
 	eap_discard_success_and_failure(eap, false);
-	eap_tls_common_set_completed(eap);
 
 	if (result != EAP_RESULT_SUCCESS) {
-		eap_tls_common_set_phase2_failed(eap);
+		eap_tls_common_complete(eap, false);
 
 		return;
 	}
@@ -122,6 +121,7 @@ static void eap_peap_phase2_complete(enum eap_result result, void *user_data)
 	explicit_bzero(peap_state->isk, sizeof(peap_state->isk));
 
 	eap_method_success(eap);
+	eap_tls_common_complete(eap, true);
 }
 
 /*
@@ -448,12 +448,10 @@ static void eap_extensions_handle_request(struct eap_state *eap,
 	eap_peap_phase2_send_response(response, response_len, eap);
 
 	eap_discard_success_and_failure(eap, false);
-	eap_tls_common_set_completed(eap);
 
 	if (result != EAP_EXTENSIONS_RESULT_SUCCCESS) {
-		eap_tls_common_set_phase2_failed(eap);
-
 		eap_tls_common_tunnel_close(eap);
+		eap_tls_common_complete(eap, false);
 
 		return;
 	}
@@ -466,6 +464,7 @@ static void eap_extensions_handle_request(struct eap_state *eap,
 	explicit_bzero(peap_state->isk, sizeof(peap_state->isk));
 
 	eap_method_success(eap);
+	eap_tls_common_complete(eap, true);
 }
 
 static bool eap_peap_tunnel_ready(struct eap_state *eap,
@@ -650,6 +649,13 @@ static bool eap_peap_settings_load(struct eap_state *eap,
 	return true;
 }
 
+static bool eap_peap_is_pending(struct eap_state *eap)
+{
+	struct peap_state *peap = eap_tls_common_get_variant_data(eap);
+
+	return eap_method_is_pending(peap->phase2);
+}
+
 static struct eap_method eap_peap = {
 	.request_type = EAP_TYPE_PEAP,
 	.name = "PEAP",
@@ -657,6 +663,7 @@ static struct eap_method eap_peap = {
 
 	.handle_request = eap_tls_common_handle_request,
 	.handle_retransmit = eap_tls_common_handle_retransmit,
+	.is_pending = eap_peap_is_pending,
 	.free = eap_tls_common_state_free,
 	.reset_state = eap_tls_common_state_reset,
 
