@@ -19,9 +19,14 @@ and the CI scripts.
 
 Each test job boots a NixOS VM under QEMU.  Unit tests run "make check"
 in both trees, passing --all to each test program.  Integration tests
-run OWD's autotests/test* suites using tools/run-tests and mac80211_hwsim.
+run OWD's autotests/test* suites using tools/run-tests with
+mac80211_hwsim (SoftMAC) or vwifi (FullMAC).
 Each module gets its own network namespace and virtual Ethernet pair.
 Up to eight unit test programs or integration modules run in parallel.
+
+At startup the driver creates one vCPU for each logical host CPU in
+its affinity mask and pins each vCPU thread to its corresponding host
+CPU.  The guest scheduler can move test workers between vCPUs.
 
 	Architecture	Build				Tests	Kernels
 	x86_64		GCC, glibc			Both	All
@@ -43,8 +48,11 @@ the job summary for review.
 
 The logs-<job>-attempt-<number> artifact lists the commit IDs in
 revisions.txt and the test configuration in profile.txt.  See build.log
-for build failures and driver.log for VM output.  Guest logs are in
-test-logs/logs/.
+for build failures and driver.log for VM output.  The file lscpu.txt
+describes the runner's CPU model and topology.  The driver logs the
+host CPU assigned to each vCPU in driver.log.
+
+Guest logs are in test-logs/logs/.
 
 	journal.log	Guest journal, including kernel warnings
 	ell/ and owd/	Unit test logs
@@ -83,6 +91,11 @@ commands from the directory containing the owd and ell checkouts.
 This runs the unit tests with GCC and glibc on the host architecture.
 Local builds include uncommitted changes.  To reproduce an ELL job,
 use ell/.github/nix in place of owd/.github/nix.
+
+Use taskset to limit the number of vCPUs for a local run.  This
+example gives the VM two vCPUs pinned to host CPUs 4 and 6.
+
+	$ taskset -c 4,6 ./ci-driver/bin/nixos-test-driver -o "$PWD/ci-logs"
 
 The nix build command accepts the following options.
 
