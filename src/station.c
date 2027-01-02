@@ -342,16 +342,8 @@ static int station_autoconnect_next(struct station *station)
 			bss->signal_strength);
 
 		r = network_autoconnect(network, bss);
-		if (!r) {
-			if (station->quick_scan_id) {
-				scan_cancel(netdev_get_wdev_id(station->netdev),
-						station->quick_scan_id);
-				station->quick_scan_id = 0;
-				station_property_set_scanning(station, false);
-			}
-
+		if (!r)
 			return 0;
-		}
 
 		l_debug("autoconnect: network_autoconnect: %s (%d)",
 							strerror(-r), r);
@@ -1593,7 +1585,9 @@ static void station_quick_scan_triggered(int err, void *user_data)
 	if (err < 0) {
 		l_debug("Quick scan trigger failed: %i", err);
 
-		station_enter_state(station, STATION_STATE_AUTOCONNECT_FULL);
+		if (station->state == STATION_STATE_AUTOCONNECT_QUICK)
+			station_enter_state(station,
+					STATION_STATE_AUTOCONNECT_FULL);
 
 		return;
 	}
@@ -1777,6 +1771,12 @@ static void station_enter_state(struct station *station,
 		break;
 	case STATION_STATE_CONNECTING:
 	case STATION_STATE_CONNECTING_AUTO:
+		/* A connection takes priority over a queued quick scan. */
+		if (station->quick_scan_id) {
+			scan_cancel(id, station->quick_scan_id);
+			station_property_set_scanning(station, false);
+		}
+
 		/* Refresh the ordered network list */
 		network_rank_update(station->connected_network, true);
 		l_queue_remove(station->networks_sorted,
@@ -4074,13 +4074,6 @@ void station_connect_network(struct station *station, struct network *network,
 
 		dbus_pending_reply(&station->hidden_pending,
 				dbus_error_failed(station->hidden_pending));
-	}
-
-	if (station->quick_scan_id) {
-		scan_cancel(netdev_get_wdev_id(station->netdev),
-				station->quick_scan_id);
-		station->quick_scan_id = 0;
-		station_property_set_scanning(station, false);
 	}
 
 	if (station_is_busy(station)) {
