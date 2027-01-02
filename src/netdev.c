@@ -37,6 +37,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <ell/ell.h>
 
@@ -117,6 +118,7 @@ struct netdev {
 	netdev_event_func_t event_filter;
 	netdev_connect_cb_t connect_cb;
 	netdev_disconnect_cb_t disconnect_cb;
+	int disconnect_id;
 	netdev_neighbor_report_cb_t neighbor_report_cb;
 	netdev_command_cb_t adhoc_cb;
 	void *user_data;
@@ -926,6 +928,9 @@ static void netdev_connect_free(struct netdev *netdev)
 	} else if (netdev->disconnect_cmd_id) {
 		l_genl_family_cancel(nl80211, netdev->disconnect_cmd_id);
 		netdev->disconnect_cmd_id = 0;
+		/* Its callback can no longer be called */
+		netdev->disconnect_cb = NULL;
+		netdev->disconnect_id = 0;
 	}
 
 	if (netdev->get_oci_cmd_id) {
@@ -1077,6 +1082,7 @@ static void netdev_free(void *data)
 			netdev->disconnect_cb(netdev, true, netdev->user_data);
 
 		netdev->disconnect_cb = NULL;
+		netdev->disconnect_id = 0;
 		netdev->user_data = NULL;
 	}
 
@@ -1373,6 +1379,7 @@ static void netdev_cmd_disconnect_cb(struct l_genl_msg *msg, void *user_data)
 	disconnect_cb = netdev->disconnect_cb;
 	netdev->user_data = NULL;
 	netdev->disconnect_cb = NULL;
+	netdev->disconnect_id = 0;
 
 	if (l_genl_msg_get_error(msg) < 0)
 		r = false;
@@ -4340,16 +4347,51 @@ int netdev_connect(struct netdev *netdev, const struct scan_bss *bss,
 static void disconnect_idle(struct l_idle *idle, void *user_data)
 {
 	struct netdev *netdev = user_data;
+	netdev_disconnect_cb_t cb = netdev->disconnect_cb;
+	void *data = netdev->user_data;
 
 	l_idle_remove(idle);
 	netdev->disconnect_idle = NULL;
+	netdev->disconnect_cb = NULL;
+	netdev->disconnect_id = 0;
+	netdev->user_data = NULL;
 
-	netdev->disconnect_cb(netdev, true, netdev->user_data);
+	cb(netdev, true, data);
 }
+
+/*
+ * Withdraws the callback of a disconnect which is still pending.  @id is
+ * the value netdev_disconnect() returned.  A disconnect which was already
+ * sent to the kernel still completes.  Returns false if the callback has
+ * already been called, or was replaced or cancelled.
+ */
+bool netdev_cancel(struct netdev *netdev, int id)
+{
+	if (id <= 0 || netdev->disconnect_id != id)
+		return false;
+
+	if (netdev->disconnect_idle) {
+		l_idle_remove(netdev->disconnect_idle);
+		netdev->disconnect_idle = NULL;
+	}
+
+	netdev->disconnect_cb = NULL;
+	netdev->disconnect_id = 0;
+	netdev->user_data = NULL;
+
+	return true;
+}
+
+/*
+ * Returns a positive identifier which can be passed to netdev_cancel(),
+ * or a negative errno.
+ */
 
 int netdev_disconnect(struct netdev *netdev,
 				netdev_disconnect_cb_t cb, void *user_data)
 {
+	static int last_id;
+	int id;
 	struct l_genl_msg *disconnect;
 	l_genl_msg_func_t callback = netdev_cmd_disconnect_cb;
 	bool send_disconnect = true;
@@ -4423,7 +4465,15 @@ int netdev_disconnect(struct netdev *netdev,
 							netdev, NULL);
 	}
 
-	return 0;
+	if (last_id == INT_MAX)
+		last_id = 0;
+
+	id = ++last_id;
+
+	/* Without a callback there is nothing to cancel */
+	netdev->disconnect_id = netdev->disconnect_cb ? id : 0;
+
+	return id;
 }
 
 int netdev_reassociate(struct netdev *netdev, const struct scan_bss *target_bss,
