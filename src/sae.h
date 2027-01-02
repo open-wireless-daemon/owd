@@ -36,4 +36,3 @@ struct auth_proto *sae_sm_new(struct handshake_state *hs,
 				void *user_data);
 
 bool sae_sm_force_hunt_and_peck(struct auth_proto *ap);
-bool sae_sm_force_default_group(struct auth_proto *ap);
