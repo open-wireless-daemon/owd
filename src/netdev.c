@@ -2694,7 +2694,8 @@ static struct l_genl_msg *netdev_build_cmd_connect(struct netdev *netdev,
 	l_genl_msg_append_attr(msg, NL80211_ATTR_SOCKET_OWNER, 0, NULL);
 
 	if (is_rsn) {
-		nl80211_append_rsn_attributes(msg, hs);
+		nl80211_append_rsn_attributes(msg, hs,
+				wiphy_sae_uses_wpa_version_2(netdev->wiphy));
 		c_iov = iov_ie_append(iov, n_iov, c_iov, hs->supplicant_ie,
 					IE_LEN(hs->supplicant_ie));
 	}
@@ -3036,7 +3037,8 @@ static struct l_genl_msg *netdev_build_cmd_associate_common(
 	l_genl_msg_append_attr(msg, NL80211_ATTR_SOCKET_OWNER, 0, NULL);
 
 	if (is_rsn)
-		nl80211_append_rsn_attributes(msg, hs);
+		nl80211_append_rsn_attributes(msg, hs,
+				wiphy_sae_uses_wpa_version_2(netdev->wiphy));
 
 	if (is_rsn || hs->settings_8021x) {
 		l_genl_msg_append_attr(msg, NL80211_ATTR_CONTROL_PORT,

@@ -491,6 +491,13 @@ are buggy or just don't behave similar enough to the majority of other drivers.
        will allow for connections to WPA3/WPA2 hybrid networks by utilizing
        WPA2.
 
+   * - SaeWpaVersion2
+     - Values: comma-separated list of drivers or glob matches
+
+       If a driver in use matches one in this list, WPA version 2 will be
+       requested with SAE/WPA3 connections rather than version 3. Some drivers
+       fail such a connection when version 3 is requested.
+
 SEE ALSO
 ========
 
